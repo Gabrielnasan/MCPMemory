@@ -23,7 +23,7 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.12"
-      - run: uv sync --frozen --all-groups
+      - run: uv sync --frozen --all-groups --extra server
       - run: uv run --frozen ruff check .
       - run: uv run --frozen ruff format --check .
 
@@ -36,8 +36,28 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.12"
-      - run: uv sync --frozen --all-groups
+      - run: uv sync --frozen --all-groups --extra server
       - run: uv run --frozen mypy
+
+  client-standalone:
+    name: Standalone local client
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --frozen --no-dev
+      - run: uv run --frozen --no-dev mem --version
+      - name: Verify server dependencies are not installed
+        run: |
+          uv run --frozen --no-dev python -c "
+          import importlib.util, sys
+          forbidden = ('fastapi', 'sqlalchemy', 'psycopg', 'alembic')
+          found = [m for m in forbidden if importlib.util.find_spec(m) is not None]
+          assert not found, f'Unexpected server dependencies in base install: {found}'
+          "
 
   test:
     name: Tests (Python ${{ matrix.python-version }})
@@ -66,7 +86,7 @@ jobs:
         with:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
-      - run: uv sync --frozen --all-groups
+      - run: uv sync --frozen --all-groups --extra server
       - name: Run pytest with coverage
         env:
           MEM_TEST_ADMIN_DATABASE_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/postgres
@@ -101,7 +121,7 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.12"
-      - run: uv sync --frozen --all-groups
+      - run: uv sync --frozen --all-groups --extra server
       - name: Provision least-privilege PostgreSQL roles and database
         env:
           PGPASSWORD: postgres
@@ -129,14 +149,27 @@ jobs:
         with:
           enable-cache: true
           python-version: "3.12"
-      - run: uv sync --frozen --all-groups
+      - run: uv sync --frozen --all-groups --extra server
       - run: uv run --frozen pip-audit --skip-editable
 
   docker:
-    name: Docker Compose and image build
+    name: Docker Compose, Caddy HTTPS and backup
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: docker compose --env-file .env.example config --quiet
-      - run: docker compose -f compose.test.yaml config --quiet
-      - run: docker build -f docker/Dockerfile .
+      - name: Validate Compose files
+        run: |
+          docker compose --env-file .env.example config --quiet
+          docker compose -f compose.test.yaml config --quiet
+      - name: Validate Caddyfile syntax
+        run: |
+          docker run --rm -v "${PWD}/docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+      - name: Smoke test full stack over HTTPS and backup job
+        run: |
+          set -euo pipefail
+          trap 'docker compose -p ci-smoke --env-file .env.example down -v' EXIT
+          docker compose -p ci-smoke --env-file .env.example up -d --build --wait
+          curl -fsSk --resolve localhost:8443:127.0.0.1 https://localhost:8443/healthz
+          curl -fsSk --resolve localhost:8443:127.0.0.1 https://localhost:8443/readyz
+          docker compose --profile backup -p ci-smoke --env-file .env.example run --rm backup
