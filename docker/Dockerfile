@@ -11,12 +11,12 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --extra server --no-install-project
 
 COPY README.md LICENSE alembic.ini ./
 COPY src ./src
 COPY migrations ./migrations
-RUN uv sync --frozen --no-dev --no-editable
+RUN uv sync --frozen --no-dev --extra server --no-editable
 
 
 FROM python:3.13-slim AS runtime
@@ -37,4 +37,4 @@ USER 10001:10001
 
 EXPOSE 8000
 
-CMD ["uvicorn", "mcpmemory.server.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "mcpmemory.server.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--limit-concurrency", "64", "--timeout-keep-alive", "15"]
