@@ -407,7 +407,7 @@ def upgrade() -> None:
             SET search_path = public, pg_temp
             AS $$
             BEGIN
-                IF current_user <> (
+                IF session_user <> (
                     SELECT pg_get_userbyid(c.relowner)
                     FROM pg_class AS c
                     JOIN pg_namespace AS n ON n.oid = c.relnamespace
