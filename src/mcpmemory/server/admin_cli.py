@@ -88,9 +88,7 @@ def _cmd_bootstrap_user(args: argparse.Namespace, database_url: str) -> int:
         msg = "--display-name não pode ser vazio."
         raise ValueError(msg)
     workspace_slug = validate_slug(args.workspace) if args.workspace else None
-    workspace_name = (
-        args.workspace_name.strip() if args.workspace_name else (workspace_slug or "")
-    )
+    workspace_name = args.workspace_name.strip() if args.workspace_name else (workspace_slug or "")
     expires_at = _compute_expiry(args.expires_days)
     generated = generate_personal_access_token()
 

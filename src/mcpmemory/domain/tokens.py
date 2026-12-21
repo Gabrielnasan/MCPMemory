@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from mcpmemory.domain.errors import AuthenticationError
 
-TOKEN_PREFIX = "mem_pat_"
+TOKEN_PREFIX = "mem_pat_"  # noqa: S105 - public format prefix, not a secret
 TOKEN_PREFIX_LENGTH = 16
 TOKEN_BYTES = 32
 MIN_TOKEN_LENGTH = 32
@@ -21,9 +21,7 @@ class GeneratedToken:
     token_hash: str
 
     def __repr__(self) -> str:
-        return (
-            f"GeneratedToken(token_prefix={self.token_prefix!r}, token_hash={self.token_hash!r})"
-        )
+        return f"GeneratedToken(token_prefix={self.token_prefix!r}, token_hash={self.token_hash!r})"
 
 
 def generate_personal_access_token() -> GeneratedToken:

@@ -73,9 +73,7 @@ def create_app(
 
     @app.exception_handler(DomainError)
     async def handle_domain_error(_request: Request, exc: DomainError) -> JSONResponse:
-        headers = (
-            {"WWW-Authenticate": "Bearer"} if isinstance(exc, AuthenticationError) else None
-        )
+        headers = {"WWW-Authenticate": "Bearer"} if isinstance(exc, AuthenticationError) else None
         return JSONResponse(
             status_code=_domain_error_status_code(exc),
             content={"error": {"code": exc.code, "message": exc.message}},

@@ -16,7 +16,14 @@ from mcpmemory.client.credentials import (
     save_credentials,
     validate_server_url,
 )
-from mcpmemory.domain.errors import AuthenticationError, ValidationDomainError
+from mcpmemory.domain.errors import (
+    AuthenticationError,
+    ConflictError,
+    DomainError,
+    NotFoundError,
+    PermissionDeniedError,
+    ValidationDomainError,
+)
 
 
 def test_validate_server_url_enforces_https_and_rejects_embedded_credentials() -> None:
@@ -127,7 +134,10 @@ def test_cli_login_stdin_and_projects_list_and_create(
         )
 
     assert (
-        main(["login", "--server", "https://memoria.example.com", "--token-stdin"], client_factory=factory)
+        main(
+            ["login", "--server", "https://memoria.example.com", "--token-stdin"],
+            client_factory=factory,
+        )
         == 0
     )
     stored = json.loads((tmp_path / "credentials.json").read_text(encoding="utf-8"))
@@ -177,3 +187,67 @@ def test_cli_login_does_not_save_credentials_on_401(
     )
     assert code == 1
     assert not (tmp_path / "credentials.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("status_code", "err_code", "expected_substr", "expected_exc"),
+    [
+        (403, "forbidden", "Forbidden", PermissionDeniedError),
+        (404, "not_found", "Not found", NotFoundError),
+        (409, "conflict", "Conflict", ConflictError),
+        (400, "bad_request", "Bad request", ValidationDomainError),
+        (500, "internal", "Internal", DomainError),
+    ],
+)
+def test_api_client_maps_http_error_statuses(
+    status_code: int,
+    err_code: str,
+    expected_substr: str,
+    expected_exc: type[DomainError],
+) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status_code,
+            json={"error": {"code": err_code, "message": expected_substr}},
+        )
+
+    with (
+        MemoryApiClient(
+            "https://memoria.example.com",
+            "mem_pat_test_token_1234567890abcdef",
+            transport=httpx.MockTransport(handler),
+        ) as client,
+        pytest.raises(expected_exc, match=expected_substr),
+    ):
+        client.get_me()
+
+
+def test_api_client_handles_network_error_and_cli_rejects_bad_uuid(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def failing_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("boom", request=request)
+
+    with (
+        MemoryApiClient(
+            "https://memoria.example.com",
+            "mem_pat_test_token_1234567890abcdef",
+            transport=httpx.MockTransport(failing_handler),
+        ) as client,
+        pytest.raises(DomainError, match="ConnectError"),
+    ):
+        client.get_me()
+
+    monkeypatch.setenv(CONFIG_DIR_ENV, str(tmp_path))
+    save_credentials(
+        StoredCredentials(
+            server_url="https://memoria.example.com",
+            token="mem_pat_test_token_1234567890abcdef",
+            username="gabriel",
+        ),
+        config_dir=tmp_path,
+    )
+    assert main(["projects", "list", "--workspace-id", "not-a-uuid"]) == 1
+    assert "UUID válido" in capsys.readouterr().err

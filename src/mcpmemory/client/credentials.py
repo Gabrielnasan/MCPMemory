@@ -59,7 +59,8 @@ def validate_server_url(server_url: str, *, allow_insecure_http: bool = False) -
     if not parsed.scheme or not parsed.netloc:
         raise ValidationDomainError(
             "invalid_server_url",
-            "URL do servidor inválida. Informe um endereço completo (ex.: https://memoria.exemplo.com).",
+            "URL do servidor inválida. Informe um endereço completo "
+            "(ex.: https://memoria.exemplo.com).",
         )
     if parsed.username or parsed.password:
         raise ValidationDomainError(

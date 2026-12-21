@@ -5,6 +5,7 @@ import json
 import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from pathlib import Path
 
 import httpx
 import pytest
@@ -87,9 +88,7 @@ def test_identity_projects_members_and_token_lifecycle(
         with caplog.at_level(logging.INFO), TestClient(app) as client:
             # Missing / invalid auth header -> 401
             assert client.get("/v1/me").status_code == 401
-            assert (
-                client.get("/v1/me", headers={"Authorization": "Basic abc"}).status_code == 401
-            )
+            assert client.get("/v1/me", headers={"Authorization": "Basic abc"}).status_code == 401
             assert (
                 client.get(
                     "/v1/me",
@@ -220,10 +219,10 @@ def test_identity_projects_members_and_token_lifecycle(
 def test_cli_end_to_end_login_and_projects_against_postgresql(
     disposable_database_factory: Callable[[], AbstractContextManager[DisposableDatabase]],
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: pytest.TempPathFactory,
+    tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    config_dir = tmp_path.mktemp("memcfg")
+    config_dir = tmp_path / "memcfg"
     monkeypatch.setenv(CONFIG_DIR_ENV, str(config_dir))
 
     with disposable_database_factory() as db:
@@ -242,10 +241,13 @@ def test_cli_end_to_end_login_and_projects_against_postgresql(
 
             def factory(url: str, raw_token: str, ca_cert: str | None) -> MemoryApiClient:
                 def forward(request: httpx.Request) -> httpx.Response:
+                    fwd_headers = {"Authorization": request.headers["Authorization"]}
+                    if "Content-Type" in request.headers:
+                        fwd_headers["Content-Type"] = request.headers["Content-Type"]
                     resp = test_client.request(
                         request.method,
                         request.url.raw_path.decode("ascii"),
-                        headers={"Authorization": request.headers["Authorization"]},
+                        headers=fwd_headers,
                         content=request.content,
                     )
                     return httpx.Response(
@@ -276,10 +278,98 @@ def test_cli_end_to_end_login_and_projects_against_postgresql(
                 )
                 == 0
             )
+            # Exercise admin CLI issue-token (text and JSON), error paths and revoke failure
             capsys.readouterr()
-            assert mem_main(["projects", "list", "--json"], client_factory=factory) == 0
-            projects = json.loads(capsys.readouterr().out)
-            assert len(projects) == 1
-            assert projects[0]["slug"] == "leds"
-            assert projects[0]["name"] == "LEDS Game"
-            assert projects[0]["workspace_slug"] == "leds-ws"
+            assert (
+                admin_main(
+                    [
+                        "--database-url",
+                        db.owner_url,
+                        "issue-token",
+                        "--username",
+                        "gabriel",
+                        "--label",
+                        "ci-second",
+                        "--expires-days",
+                        "30",
+                        "--json",
+                    ]
+                )
+                == 0
+            )
+            second_token = json.loads(capsys.readouterr().out)
+            assert second_token["username"] == "gabriel"
+
+            assert (
+                admin_main(
+                    [
+                        "--database-url",
+                        db.owner_url,
+                        "issue-token",
+                        "--username",
+                        "missing_user",
+                        "--label",
+                        "fail",
+                    ]
+                )
+                == 2
+            )
+            assert (
+                admin_main(
+                    [
+                        "--database-url",
+                        db.owner_url,
+                        "revoke-token",
+                        "--prefix",
+                        "mem_pat_notfound",
+                    ]
+                )
+                == 1
+            )
+            capsys.readouterr()
+
+            # Explicit workspace selection and multiple-workspace conflict
+            second_ws_user = _bootstrap_user(
+                db.owner_url,
+                username="gabriel",
+                display_name="Gabriel",
+                workspace="other-ws",
+                workspace_role="owner",
+                capsys=capsys,
+            )
+            multi_headers = {"Authorization": f"Bearer {second_ws_user['token']}"}
+            assert (
+                test_client.post(
+                    "/v1/projects",
+                    headers=multi_headers,
+                    json={"slug": "ambiguous"},
+                ).status_code
+                == 409
+            )
+            created_explicit = test_client.post(
+                "/v1/projects",
+                headers=multi_headers,
+                json={"slug": "explicit-proj", "workspace_id": second_ws_user["workspace_id"]},
+            )
+            assert created_explicit.status_code == 201
+            filtered_list = test_client.get(
+                f"/v1/projects?workspace_id={second_ws_user['workspace_id']}",
+                headers=multi_headers,
+            )
+            assert filtered_list.status_code == 200
+            assert [p["slug"] for p in filtered_list.json()] == ["explicit-proj"]
+
+            # Exercise CLI plain-text projects list output
+            assert mem_main(["projects", "list"], client_factory=factory) == 0
+            text_out = capsys.readouterr().out
+            assert "leds (" in text_out
+            assert "explicit-proj (" in text_out
+
+            # Missing project returns 404
+            assert (
+                test_client.get(
+                    "/v1/projects/018f0000-0000-7000-8000-00000000ffff",
+                    headers=multi_headers,
+                ).status_code
+                == 404
+            )

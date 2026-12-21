@@ -224,31 +224,33 @@ def test_reader_and_collaborator_role_constraints_enforced_in_database(
         app_engine = create_engine(db.app_url)
         try:
             # Reader cannot create a project.
-            with pytest.raises(ProgrammingError), app_engine.begin() as conn:
+            with app_engine.begin() as conn:
                 conn.execute(
                     text("SELECT set_config('app.user_id', :uid, true)"),
                     {"uid": str(ids["reader"])},
                 )
-                conn.execute(
-                    text(
-                        """
-                        INSERT INTO projects (id, workspace_id, slug, name, created_by)
-                        VALUES (:id, :ws, 'reader-proj', 'Reader Project', :uid)
-                        """
-                    ),
-                    {"id": uuid.uuid4(), "ws": ids["ws_a"], "uid": ids["reader"]},
-                )
+                with pytest.raises(ProgrammingError):
+                    conn.execute(
+                        text(
+                            """
+                            INSERT INTO projects (id, workspace_id, slug, name, created_by)
+                            VALUES (:id, :ws, 'reader-proj', 'Reader Project', :uid)
+                            """
+                        ),
+                        {"id": uuid.uuid4(), "ws": ids["ws_a"], "uid": ids["reader"]},
+                    )
 
             # Collaborator cannot alter project administrative metadata (state/generation/name).
-            with pytest.raises(ProgrammingError, match="Only project owners"), app_engine.begin() as conn:
+            with app_engine.begin() as conn:
                 conn.execute(
                     text("SELECT set_config('app.user_id', :uid, true)"),
                     {"uid": str(ids["collab"])},
                 )
-                conn.execute(
-                    text("UPDATE projects SET state = 'archived' WHERE id = :pid"),
-                    {"pid": ids["proj_a"]},
-                )
+                with pytest.raises(ProgrammingError, match="Only project owners"):
+                    conn.execute(
+                        text("UPDATE projects SET state = 'archived' WHERE id = :pid"),
+                        {"pid": ids["proj_a"]},
+                    )
 
             # Collaborator can still advance revision counter on active project (needed in F02).
             with app_engine.begin() as conn:
