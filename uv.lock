@@ -803,12 +803,16 @@ name = "mcpmemory"
 version = "0.1.0.dev0"
 source = { editable = "." }
 dependencies = [
-    { name = "alembic" },
-    { name = "fastapi" },
     { name = "httpx" },
-    { name = "psycopg", extra = ["binary"] },
     { name = "pydantic" },
     { name = "pydantic-settings" },
+]
+
+[package.optional-dependencies]
+server = [
+    { name = "alembic" },
+    { name = "fastapi" },
+    { name = "psycopg", extra = ["binary"] },
     { name = "sqlalchemy" },
     { name = "uvicorn" },
 ]
@@ -825,15 +829,16 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "alembic", specifier = ">=1.14" },
-    { name = "fastapi", specifier = ">=0.115" },
+    { name = "alembic", marker = "extra == 'server'", specifier = ">=1.14" },
+    { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.115" },
     { name = "httpx", specifier = ">=0.28" },
-    { name = "psycopg", extras = ["binary"], specifier = ">=3.2.10" },
+    { name = "psycopg", extras = ["binary"], marker = "extra == 'server'", specifier = ">=3.2.10" },
     { name = "pydantic", specifier = ">=2.9" },
     { name = "pydantic-settings", specifier = ">=2.6" },
-    { name = "sqlalchemy", specifier = ">=2.0.36" },
-    { name = "uvicorn", specifier = ">=0.32" },
+    { name = "sqlalchemy", marker = "extra == 'server'", specifier = ">=2.0.36" },
+    { name = "uvicorn", marker = "extra == 'server'", specifier = ">=0.32" },
 ]
+provides-extras = ["server"]
 
 [package.metadata.requires-dev]
 dev = [

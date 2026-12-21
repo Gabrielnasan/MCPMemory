@@ -11,14 +11,18 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
-  "fastapi>=0.115",
-  "uvicorn>=0.32",
-  "sqlalchemy>=2.0.36",
-  "psycopg[binary]>=3.2.10",
-  "alembic>=1.14",
+  "httpx>=0.28",
   "pydantic>=2.9",
   "pydantic-settings>=2.6",
-  "httpx>=0.28",
+]
+
+[project.optional-dependencies]
+server = [
+  "alembic>=1.14",
+  "fastapi>=0.115",
+  "psycopg[binary]>=3.2.10",
+  "sqlalchemy>=2.0.36",
+  "uvicorn>=0.32",
 ]
 
 [project.scripts]

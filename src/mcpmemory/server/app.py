@@ -27,7 +27,11 @@ def create_app(
     if resolved_engine is None:
         if resolved_settings is None:
             resolved_settings = ServerSettings()
-        resolved_engine = create_db_engine(resolved_settings.database_url.get_secret_value())
+        resolved_engine = create_db_engine(
+            resolved_settings.database_url.get_secret_value(),
+            pool_size=resolved_settings.db_pool_size,
+            max_overflow=resolved_settings.db_max_overflow,
+        )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:

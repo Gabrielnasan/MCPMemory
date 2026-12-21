@@ -1,5 +1,8 @@
 """Unit tests for the `mem` CLI entry point."""
 
+import subprocess
+import sys
+
 import pytest
 
 from mcpmemory import __version__
@@ -30,3 +33,27 @@ def test_cli_rejects_unknown_command() -> None:
         main(["nonexistent-command"])
 
     assert exc_info.value.code == 2
+
+
+def test_cli_import_does_not_load_server_dependencies() -> None:
+    script = (
+        "import sys; "
+        "import mcpmemory; "
+        "from mcpmemory.client.cli import main; "
+        "assert main.__name__ == 'main'; "
+        "forbidden = ('fastapi', 'sqlalchemy', 'psycopg', 'alembic'); "
+        "loaded = [mod for mod in forbidden if mod in sys.modules]; "
+        "assert not loaded, f'Server dependencies loaded by CLI: {loaded}'; "
+        "try:\n"
+        "    main(['--version'])\n"
+        "except SystemExit as exc:\n"
+        "    assert exc.code == 0, exc.code\n"
+    )
+    result = subprocess.run(  # noqa: S603 - fixed literal code executed with current interpreter
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"mem {__version__}" in result.stdout
