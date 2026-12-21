@@ -8,6 +8,11 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ### Adicionado
 
+- **F02 (`feat/operation-log`):**
+  - Domínio de operações aditivas (`src/mcpmemory/domain/operations.py`) com validação de payloads e fingerprint SHA-256 canônico para idempotência estrita.
+  - Migração Alembic `0003_operation_log_schema` criando `memories`, `memory_versions`, `events`, `receipts` e `jobs` com RLS habilitado.
+  - Endpoints `GET /v1/projects/{id}/status`, `POST /v1/projects/{id}/operations` (serializado com `SELECT ... FOR UPDATE`, recibo idempotente, `behind_at_submit`/`sync_required`) e `GET /v1/projects/{id}/events` (faixa `(after, until]` crescente incluindo o próprio autor).
+  - Testes de integração e concorrência real com `threading.Barrier` cobrindo **T01 (servidor)**, **T02**, **T03**, paginação e isolamento RLS.
 - **F01 (`feat/identity-projects`):**
   - Camada de domínio pura (`src/mcpmemory/domain/`) com papéis (`reader`, `collaborator`, `owner`), estados de usuário/projeto, validação de `slug`/`username` e geração/hash SHA-256 de tokens pessoais (`mem_pat_...`) com mascaramento em `repr`.
   - Migração Alembic `0002_identity_projects_rls` criando `users`, `personal_access_tokens`, `workspaces`, `workspace_memberships`, `project_id_registry`, `projects`, `project_memberships`, funções `SECURITY DEFINER`, triggers de imutabilidade de UUID/metadados e políticas RLS para `mem_app` (`NOBYPASSRLS`).
