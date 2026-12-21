@@ -13,7 +13,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
 |---|---|---|---|---|---|---|
 | F00 | Fundação técnica, separação cliente/servidor e stack Caddy HTTPS | P0 | — | Ciclo Alembic, isolamento do cliente base, smoke HTTPS + backup | Concluído | `infra/project-foundation` ([PR #1](https://github.com/Gabrielnasan/MCPMemory/pull/1)) |
 | F01 | Identidade, projetos, papéis e RLS | P0 | F00 | Authz, RLS com `mem_app` (`NOBYPASSRLS`), `login` seguro e `projects` | Em revisão | `feat/identity-projects` ([PR #5](https://github.com/Gabrielnasan/MCPMemory/pull/5)) |
-| F02 | Log de operações aditivas e paginação | P0 | F01 | T01 (servidor), T02, T03 | Em revisão | `feat/operation-log` (PR #6) |
+| F02 | Log de operações aditivas e paginação | P0 | F01 | T01 (servidor), T02, T03 | Em revisão | `feat/operation-log` ([PR #6](https://github.com/Gabrielnasan/MCPMemory/pull/6)) |
 | F03 | Cliente SQLite, CLI base e sincronização incremental | P0 | F02 | T01 (E2E), T05, T06, T10 | Pendente | `feat/client-sync` |
 | F04 | Versionamento, revisões, remoções e conflitos | P1 | F03 | T04, T03 (variações), T15 (parcial) | Pendente | `feat/conflict-resolution` |
 | F05 | Proteção contra contexto atrasado, sessões e modo offline | P1 | F03 | T06, T08, T09, T16 | Pendente | `feat/stale-context-guard` |
@@ -75,7 +75,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Repetição da mesma operação devolve o recibo original mesmo após avanço da base; corpo diferente retorna `409 idempotency_mismatch`.
 - **Testes necessários:** **T02** (duas ordens e concorrência real com `threading.Barrier` em duas conexões PostgreSQL), **T03** (perda de recibo e divergência de corpo) e parte servidor de **T01**.
 - **Status de implementação:** Em revisão (PR empilhado sobre `feat/identity-projects`).
-- **Branch / PR:** `feat/operation-log` / PR #6 (a abrir).
+- **Branch / PR:** `feat/operation-log` / [PR #6](https://github.com/Gabrielnasan/MCPMemory/pull/6).
 
 ### F03 — Cliente SQLite, CLI base e sincronização incremental
 
