@@ -3,18 +3,26 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy import Engine
 
 from mcpmemory.domain.models import AuthenticatedPrincipal, Project, ProjectMember
+from mcpmemory.domain.operations import MemoryPayload, SubmitOperationCommand
 from mcpmemory.server.auth import get_current_principal
 from mcpmemory.server.db import user_transaction
+from mcpmemory.server.repositories import operations as operations_repo
 from mcpmemory.server.repositories import projects as projects_repo
 from mcpmemory.server.schemas import (
     CreateProjectRequest,
+    EventPageResponse,
+    EventPayloadResponse,
+    MemoryEventResponse,
     MeResponse,
+    OperationReceiptResponse,
     ProjectMemberResponse,
     ProjectResponse,
+    ProjectStatusResponse,
+    SubmitOperationRequest,
     UpsertProjectMemberRequest,
     WorkspaceResponse,
 )
@@ -146,3 +154,131 @@ def upsert_project_member(
             role=payload.role,
         )
     return _to_member_response(member)
+
+
+@router.get("/projects/{project_id}/status", response_model=ProjectStatusResponse)
+def get_project_status(
+    project_id: UUID,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> ProjectStatusResponse:
+    with user_transaction(engine, principal.user_id) as connection:
+        sync_status = operations_repo.get_project_status(
+            connection,
+            user_id=principal.user_id,
+            project_id=project_id,
+        )
+    return ProjectStatusResponse(
+        project_id=sync_status.project_id,
+        slug=sync_status.slug,
+        state=sync_status.state,
+        generation=sync_status.generation,
+        head_rev=sync_status.head_rev,
+        role=sync_status.role,
+    )
+
+
+@router.post(
+    "/projects/{project_id}/operations",
+    response_model=OperationReceiptResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def submit_operation(
+    project_id: UUID,
+    payload: SubmitOperationRequest,
+    response: Response,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> OperationReceiptResponse:
+    command = SubmitOperationCommand(
+        operation_id=payload.operation_id,
+        generation=payload.generation,
+        base_rev=payload.base_rev,
+        kind=payload.kind,
+        memory_id=payload.memory_id,
+        expected_version=payload.expected_version,
+        payload=MemoryPayload(
+            memory_type=payload.payload.type,
+            title=payload.payload.title,
+            body=payload.payload.body,
+            components=tuple(payload.payload.components),
+            task=payload.payload.task,
+            branch=payload.payload.branch,
+            commit=payload.payload.commit,
+        ),
+    )
+    with user_transaction(engine, principal.user_id) as connection:
+        receipt = operations_repo.submit_operation(
+            connection,
+            actor_user_id=principal.user_id,
+            actor_username=principal.username,
+            project_id=project_id,
+            command=command,
+        )
+    if receipt.is_replay:
+        response.status_code = status.HTTP_200_OK
+    return OperationReceiptResponse(
+        operation_id=receipt.operation_id,
+        generation=receipt.generation,
+        event_rev=receipt.event_rev,
+        item_version=receipt.item_version,
+        head_at_commit=receipt.head_at_commit,
+        previous_head=receipt.previous_head,
+        behind_at_submit=receipt.behind_at_submit,
+        sync_required=receipt.sync_required,
+    )
+
+
+@router.get("/projects/{project_id}/events", response_model=EventPageResponse)
+def list_events(
+    project_id: UUID,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+    generation: Annotated[int, Query(ge=1)],
+    after: Annotated[int, Query(ge=0)] = 0,
+    until: Annotated[int | None, Query(ge=0)] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+) -> EventPageResponse:
+    with user_transaction(engine, principal.user_id) as connection:
+        events, resolved_until, next_after, has_more = operations_repo.list_events(
+            connection,
+            user_id=principal.user_id,
+            project_id=project_id,
+            generation=generation,
+            after=after,
+            until=until,
+            limit=limit,
+        )
+    return EventPageResponse(
+        project_id=project_id,
+        generation=generation,
+        after=after,
+        until=resolved_until,
+        next_after=next_after,
+        has_more=has_more,
+        events=[
+            MemoryEventResponse(
+                rev=event.rev,
+                generation=event.generation,
+                operation_id=event.operation_id,
+                kind=event.kind,
+                actor_id=event.actor_id,
+                actor_username=event.actor_username,
+                memory_id=event.memory_id,
+                item_version=event.item_version,
+                base_rev=event.base_rev,
+                purged_at=event.purged_at,
+                created_at=event.created_at,
+                payload=EventPayloadResponse(
+                    type=event.memory_type,
+                    title=event.title,
+                    body=event.body,
+                    components=list(event.components),
+                    task=event.task,
+                    branch=event.branch,
+                    commit=event.commit,
+                ),
+            )
+            for event in events
+        ],
+    )
