@@ -1,0 +1,175 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint and format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --frozen --all-groups --extra server
+      - run: uv run --frozen ruff check .
+      - run: uv run --frozen ruff format --check .
+
+  typecheck:
+    name: Type check (mypy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --frozen --all-groups --extra server
+      - run: uv run --frozen mypy
+
+  client-standalone:
+    name: Standalone local client
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --frozen --no-dev
+      - run: uv run --frozen --no-dev mem --version
+      - name: Verify server dependencies are not installed
+        run: |
+          uv run --frozen --no-dev python -c "
+          import importlib.util, sys
+          forbidden = ('fastapi', 'sqlalchemy', 'psycopg', 'alembic')
+          found = [m for m in forbidden if importlib.util.find_spec(m) is not None]
+          assert not found, f'Unexpected server dependencies in base install: {found}'
+          "
+
+  test:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.14"]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+      - run: uv sync --frozen --all-groups --extra server
+      - name: Run pytest with coverage
+        env:
+          MEM_TEST_ADMIN_DATABASE_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/postgres
+          MEM_REQUIRE_POSTGRES: "1"
+        run: uv run --frozen pytest --cov --cov-report=xml --cov-report=term
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-py${{ matrix.python-version }}
+          path: coverage.xml
+
+  migrations:
+    name: Migration cycle
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --frozen --all-groups --extra server
+      - name: Provision least-privilege PostgreSQL roles and database
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE mem_owner LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD 'ci-owner-password';
+          CREATE ROLE mem_app LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD 'ci-app-password';
+          CREATE DATABASE mem OWNER mem_owner;
+          SQL
+      - name: Validate upgrade, downgrade and re-upgrade
+        env:
+          MEM_MIGRATION_DATABASE_URL: postgresql+psycopg://mem_owner:ci-owner-password@127.0.0.1:5432/mem
+          MEM_APP_DB_ROLE: mem_app
+        run: |
+          uv run --frozen alembic upgrade head
+          uv run --frozen alembic downgrade base
+          uv run --frozen alembic upgrade head
+
+  audit:
+    name: Dependency vulnerability audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --frozen --all-groups --extra server
+      - run: uv run --frozen pip-audit --skip-editable
+
+  docker:
+    name: Docker Compose, Caddy HTTPS and backup
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose files
+        run: |
+          docker compose --env-file .env.example config --quiet
+          docker compose -f compose.test.yaml config --quiet
+      - name: Validate Caddyfile syntax
+        run: |
+          docker run --rm -v "${PWD}/docker/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+      - name: Smoke test full stack over HTTPS and backup job
+        run: |
+          set -euo pipefail
+          trap 'docker compose -p ci-smoke --env-file .env.example down -v' EXIT
+          docker compose -p ci-smoke --env-file .env.example up -d --build --wait
+          curl -fsSk --resolve localhost:8443:127.0.0.1 https://localhost:8443/healthz
+          curl -fsSk --resolve localhost:8443:127.0.0.1 https://localhost:8443/readyz
+          docker compose --profile backup -p ci-smoke --env-file .env.example run --rm backup

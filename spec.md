@@ -1,6 +1,6 @@
 # Memória colaborativa para agentes de IA
 
-**Especificação de produto e engenharia · v0.3 · proposta para implementação**
+**Especificação de produto e engenharia · v0.4 · base de implementação**
 
 O produto conecta agentes de programação de contas diferentes a uma memória comum por projeto. Cada pessoa decide o que publicar. Uma sessão consegue retomar uma tarefa, descobrir o que mudou e identificar o código que sustenta uma decisão. O primeiro uso é a dupla do LEDS. O mesmo cliente deve funcionar em projetos pessoais, acadêmicos e de outras equipes.
 
@@ -36,29 +36,38 @@ O cliente de Gabriel também recebe B no próximo ciclo. Uma revisão recebida c
 - Cada pessoa entra com sua própria identidade. Cada projeto pertence a um espaço de trabalho e tem membros com papel de leitor, colaborador ou proprietário. Uma pessoa pode participar de vários espaços.
 - O vínculo local associa um diretório de trabalho verificado ao servidor e ao UUID de projeto. Usar configuração local do usuário para credenciais e vínculos confiáveis. Um arquivo do repositório pode sugerir um ID, mas nunca trocar o servidor ou enviar dados por conta própria.
 - Cada sessão fixa servidor, usuário, dispositivo, projeto e diretório de trabalho. Trocar de projeto exige nova sessão de IA ou contexto comprovadamente limpo. Interromper assinaturas antigas e preservar filas no projeto de origem. Dois terminais podem usar projetos distintos simultaneamente.
-- **Privado por padrão.** Notas, conversas e rascunhos privados ficam em SQLite local, separados por conta e projeto. Uma pessoa com acesso administrativo à máquina pode acessar dados locais conforme as permissões do sistema. Não prometer sigilo contra o administrador do dispositivo.
+- **Privado por padrão.** Notas, conversas e rascunhos privados ficam em SQLite local, separados por conta e projeto. O cliente local roda nativamente com Python e `uv` sem exigir Docker, PostgreSQL ou serviços externos no uso individual. Uma pessoa com acesso administrativo à máquina pode acessar dados locais conforme as permissões do sistema. Não prometer sigilo contra o administrador do dispositivo.
 - **Publicação seletiva.** Mostrar destino, público, texto, referências e anexos antes de publicar. Oferecer seleção e edição por item, com alerta para possíveis credenciais. Enviar uma cópia aprovada. Editar o original privado depois não altera a cópia da equipe. Transcrições completas ficam fora do fluxo padrão.
 - **Visibilidade da equipe.** Todos os eventos do projeto são visíveis aos membros atuais, inclusive o histórico disponível ao ingressar. Não misturar eventos privados nesse fluxo. Para separar públicos, criar outro projeto. Resultados privados não podem entrar em resumos, sugestões, eventos ou índices remotos sem aprovação específica.
 - No modo individual, o mesmo cliente funciona sem conta remota. Em um projeto de equipe, desativar a captura privada não desativa a proteção contra contexto atrasado.
 
-### 2.2 Comandos propostos
+### 2.2 Comandos e integração no chat dos agentes
 
-Os comandos são contratos de produto. O executável provisório é `mem`. As integrações podem fornecer atalhos equivalentes. `mem save` é sempre local.
+O executável é `mem`, com instalação simplificada via `uv`/CLI. O usuário também deve conseguir operar todas as rotinas diretamente dentro do chat do agente (**Claude Code** e **Codex**) por meio de **MCP local (`stdio`)**, **Skills nativas** e **Hooks**, inclusive em linguagem natural, evitando abrir um terminal separado para operações rotineiras. As Skills reutilizam as ferramentas MCP e as regras de negócio existentes, sem duplicar lógica.
 
-| Ação | Efeito observável |
+| Subcomando | Efeito observável |
 |---|---|
-| `mem project list` / `mem project create leds` | Lista projetos autorizados ou cria um projeto com UUID novo |
-| `mem project use leds` | Vincula o diretório ao projeto escolhido e exige sessão limpa ao mudar |
-| `mem status` | Mostra projeto, conectividade, revisão do servidor, aplicada e confirmada na sessão |
-| `mem inbox` | Lista novidades e autoria. Abrir o aviso não libera edição |
-| `mem save` | Registra um rascunho local com ID estável e revisão de origem |
-| `mem publish <id>` | Abre revisão humana, envia o item aprovado e tenta sincronizar em seguida |
-| `mem sync` | Baixa mudanças em ordem, preserva rascunhos e prepara o resumo |
-| `mem review` | Mostra o resumo, conflitos e fontes. A confirmação vale para a sessão e revisão exibidas |
-| `mem search "pilastras"` | Busca no projeto ativo, com origem e visibilidade de cada resultado |
-| `mem link <origem> <tipo> <destino>` | Prepara um rascunho de relação com evidência. A publicação exige revisão |
-| `mem impact <id>` | Lista dependentes e testes afetados em até dois saltos, com caminhos e fontes |
-| `mem project archive` / `mem project clear` / `mem project delete` | Operações administrativas distintas, detalhadas na seção 7 |
+| `init` | Detecta agentes instalados (Claude Code e Codex), inicializa o SQLite local e instala/configura MCP, Skills e Hooks de forma assistida e reversível (com desinstalação limpa) |
+| `login` | Configura a identidade/token pessoal do servidor via HTTPS de forma segura, sem nunca trafegar credenciais no prompt do LLM |
+| `connect` | Vincula automaticamente o diretório/raiz Git atual ao servidor HTTPS e ao UUID do projeto remoto |
+| `projects` | Lista projetos autorizados e exibe o projeto associado ao diretório atual |
+| `switch` | Troca o projeto do vínculo local exigindo sessão limpa e preservando filas do projeto anterior |
+| `status` | Mostra projeto atual, conectividade, revisão do servidor (`head`), `applied` e `reviewed` na sessão |
+| `save` | Registra rascunho ou nota localmente no SQLite com ID estável e `base_rev` (nunca envia à equipe) |
+| `share` | Abre prévia de compartilhamento com alerta de credenciais e envia apenas o item aprovado após confirmação humana |
+| `pull` | Baixa novidades em ordem crescente sem sobrescrever rascunhos locais |
+| `sync` | Executa `pull` em ordem, concilia recibos, prepara resumo e orienta a revisão da sessão |
+| `search` | Busca textual (e híbrida opcional) no projeto atual, distinguindo origem, visibilidade e revisão aplicada |
+| `history` | Lista o histórico ordenado de eventos e revisões do projeto ou de uma memória específica |
+| `diff` | Compara versões de uma memória, ou base local vs revisão remota, evidenciando conflitos |
+| `graph` | Consulta os vínculos explícitos confirmados (`get_relations`) de entrada ou saída |
+| `impact` | Lista dependentes e testes afetados em até dois saltos (`get_impact`), com caminhos e fontes |
+| `handoff` | Gera rascunho privado de resumo de continuidade da sessão (tarefa, mudanças, testes e pendências) para revisão antes de compartilhar |
+| `private` | Gerencia notas e rascunhos estritamente privados, garantindo que permaneçam fora de índices remotos |
+| `off` | Pausa captura e resumos automáticos locais opcionais. **Nunca** contorna ou desliga as proteções de sincronização obrigatórias (`reviewed = applied = head`) em projetos compartilhados |
+| `help` | Exibe ajuda contextual dos subcomandos, exemplos em linguagem natural e estado das integrações instaladas |
+
+Operações equivalentes de administração de projetos (`mem project create/list/archive/clear/delete`) e vínculos (`mem link`) permanecem acessíveis pela CLI confiável seguindo as confirmações da seção 7. As Skills devem respeitar a sintaxe nativa de cada ferramenta (Claude Code: `.claude/skills/` com frontmatter YAML e `$ARGUMENTS`; Codex: `.agents/skills/` / `.codex/skills/` no padrão Agent Skills) e suportar identificação automática do projeto atual pelo diretório/raiz Git.
 
 ### 2.3 Proteção contra contexto atrasado
 
@@ -78,7 +87,7 @@ Uma sessão nova começa sem `reviewed`. Na primeira entrada, apresentar um resu
 4. Sem rede, manter leitura e salvamento local. Bloquear escrita assistida no modo estrito. Um usuário pode habilitar trabalho offline explicitamente por sessão quando o projeto permitir. Marcar a base antiga e exigir reconciliação na reconexão. Nenhum envio automático de material privado.
 5. Se o resumo for grande, paginar com contagem, autores e títulos de todas as mudanças. A confirmação cobre as páginas apresentadas. Uma busca top-k não substitui esse resumo. A confirmação registra entrega e ciência, sem presumir compreensão da IA ou da pessoa.
 
-**Alcance da garantia.** Adaptadores de Codex e Claude Code devem usar os ganchos de início e pré-execução disponíveis. A CLI oferece `mem check` com código de saída diferente de zero se não puder validar a base. Expor quais caminhos de edição foram testados. Sem interceptação confiável, indicar “somente aviso” e nunca afirmar proteção integral. Um servidor MCP isolado não controla um editor externo, um hook desativado ou uma escrita já iniciada. Existe uma janela entre a checagem e a ação. A validação transacional da publicação continua obrigatória em todos os clientes.
+**Alcance da garantia.** Adaptadores de Codex e Claude Code devem usar os ganchos de início (`SessionStart`), submissão do usuário (`UserPromptSubmit`), pré-execução (`PreToolUse`) e encerramento (`Stop`, gerando apenas rascunhos privados locais de atividade). A CLI oferece `mem check` com código de saída diferente de zero se não puder validar a base. O comando `off` nunca desativa a checagem obrigatória em projetos compartilhados. Expor quais caminhos de edição foram testados. Sem interceptação confiável, indicar “somente aviso” e nunca afirmar proteção integral. Um servidor MCP isolado não controla um editor externo, um hook desativado ou uma escrita já iniciada. Existe uma janela entre a checagem e a ação. A validação transacional da publicação continua obrigatória em todos os clientes.
 
 **Git.** Sincronizar memórias não executa checkout, merge, pull ou push. Mostrar branch, commit e estado de integração quando disponíveis. Sinalizar commit ausente, divergente ou trabalho sem commit. A compatibilidade do código depende dos testes e da revisão do repositório.
 
@@ -164,13 +173,12 @@ Para a escala inicial, serializar gravações por projeto no PostgreSQL. Projeto
 
 | Componente | Responsabilidade |
 |---|---|
-| Cliente Python, CLI e MCP local via stdio | Identidade da sessão, rascunhos, SQLite, checagem antes de editar e consulta combinada |
-| API FastAPI via HTTPS | Autorização, histórico ordenado, conflitos, avisos e endpoints de administração |
-| PostgreSQL | Fonte compartilhada de eventos, versões, membros e projeções |
-| Painel web ou CLI confiável | Revisão humana, compartilhamento, conflitos e ciclo de vida dos projetos |
-| Trabalhador de tarefas | Lê fila transacional, atualiza índices e envia avisos com repetição segura |
+| Cliente local nativo (Python + `uv`) | CLI `mem`, SQLite local, fila de saída, sincronização HTTPS, MCP local via `stdio`, Skills e Hooks para Claude Code e Codex. Uso individual sem Docker, PostgreSQL ou serviços externos |
+| Proxy reverso Caddy (servidor remoto) | Terminação HTTPS automática (TLS), cabeçalhos de segurança, compressão e proxy reverso para a API |
+| API FastAPI + trabalhador leve (servidor remoto) | Autorização, histórico ordenado, conflitos, avisos SSE, fila transacional de tarefas e endpoints de administração |
+| PostgreSQL (servidor remoto) | Fonte compartilhada de eventos, versões, membros, relações e projeções, com isolamento por papéis de menor privilégio e RLS |
 
-Primeira instalação com Docker Compose, API e PostgreSQL em uma VPS pequena ou banco gerenciado. Começar com um único serviço modular e trabalhador leve. Não exigir GPU, cadastro em um provedor de LLM, Redis ou API paga. O cliente usa a chave de acesso da pessoa, nunca as credenciais do banco. A dupla pode trabalhar em horários diferentes.
+O **servidor remoto** executa em ambiente **Linux** usando **Docker Engine e Docker Compose**, com imagens otimizadas por *multi-stage builds*, volumes persistentes, healthchecks, políticas de reinicialização, backups verificáveis e limites de recursos visando compatibilidade com uma **VPS de 1 vCPU e 1 GB de RAM** (meta validada por testes de desempenho). A comunicação entre clientes e servidor ocorre exclusivamente via **HTTPS**, preservando funcionamento offline e sincronização posterior. Não exigir GPU, cadastro em provedor de LLM, Redis, painel web ou API paga na v1.0. O cliente usa a chave de acesso da pessoa, nunca as credenciais do banco. A dupla pode trabalhar em horários diferentes.
 
 ### Dados mínimos
 
@@ -248,7 +256,7 @@ Ao consultar o impacto de uma alteração em A, o primeiro salto retorna pilastr
 
 Se a busca textual perder relatos relevantes por diferenças de vocabulário, comparar seus resultados com uma busca híbrida em uma amostra de consultas reais da dupla. Avaliar as fontes corretas entre os cinco primeiros resultados, latência e consumo de memória antes de ativar a opção.
 
-- Gerar embeddings no dispositivo com o mesmo modelo, revisão, dimensão e normalização por índice. Manter vetores privados locais. Restringir o índice compartilhado no pgvector às versões publicadas e autorizadas.
+- Gerar embeddings localmente no dispositivo e **sob demanda**, com o mesmo modelo, revisão, dimensão e normalização por índice, e **liberação automática de recursos ociosos** (*idle unload*) para não reter RAM/CPU desnecessariamente. Manter vetores privados locais. Restringir o índice compartilhado no pgvector às versões publicadas e autorizadas.
 - Combinar as listas textual e vetorial por Reciprocal Rank Fusion (RRF). Se o modelo estiver ausente ou o índice estiver atrasado, entregar imediatamente os resultados textuais.
 - Indexar fora da transação de publicação. Descartar resultados de tarefas antigas quando a geração ou a versão mudar. Nunca recorrer automaticamente a uma API paga.
 - A sincronização, a checagem de atualização e a resolução de conflitos devem funcionar com a busca semântica desativada.
@@ -256,10 +264,10 @@ Se a busca textual perder relatos relevantes por diferenças de vocabulário, co
 ## 6. Entregas por ordem de dependência
 
 1. **Fatia vertical para a dupla.** Dois usuários, dois clientes SQLite, projeto com membros, CLI, servidor, rascunhos privados, prévia, publicações aditivas, recibos, download retomável, caixa de entrada e revisão por sessão. Demonstrar 40 → 41 → 42.
-2. **MVP utilizável.** Conflitos e versões, troca de projeto, ciclo de vida, hooks testados, MCP local, recuperação offline, avisos, busca textual, grafo explícito com consulta de impacto, exportação e restauração testada. Empacotar com Compose e documentar instalação a partir de um clone limpo.
-3. **Após o MVP.** Painel web com visualização navegável do grafo e avaliação da busca híbrida opcional com embeddings locais. A consulta ao grafo já funciona pela CLI e pelo MCP no MVP.
+2. **MVP utilizável e integração no chat.** Conflitos e versões, troca de projeto, ciclo de vida, servidor MCP local (`stdio`), Skills nativas (Claude Code e Codex) com os 19 subcomandos e linguagem natural, instalador/desinstalador assistido, Hooks testados (incluindo `off` sem contornar proteção), recuperação offline, avisos, busca textual, grafo explícito com consulta de impacto, exportação/restauração testada e stack remota Docker Compose com Caddy HTTPS e backups.
+3. **Fechamento da v1.0.** Busca híbrida opcional com embeddings locais sob demanda e liberação automática de ociosidade, além de validação de desempenho da stack remota em orçamento de **1 vCPU e 1 GB de RAM**. Painel web e visualização gráfica interativa ficam fora da v1.0.
 
-Fora do MVP ficam sincronização de conversas integrais, mesclagem automática de código, inferência de decisões finais por uma LLM e edição colaborativa do mesmo texto em tempo real. Operações aditivas e versões condicionais bastam para o caso inicial. Reavaliar CRDTs apenas se surgir coedição simultânea dentro de uma memória.
+Fora da v1.0 ficam painel web, sincronização de conversas integrais, mesclagem automática de código, inferência de decisões finais por uma LLM e edição colaborativa do mesmo texto em tempo real. Operações aditivas e versões condicionais bastam para o caso inicial. Reavaliar CRDTs apenas se surgir coedição simultânea dentro de uma memória.
 
 ## 7. Exclusão, portabilidade e recuperação
 
@@ -271,7 +279,7 @@ Fora do MVP ficam sincronização de conversas integrais, mesclagem automática 
 
 ## 8. Testes de aceitação
 
-Todos os cenários abaixo são requisitos para o recurso correspondente. Exercitar concorrência com duas conexões reais ao PostgreSQL e duas cópias SQLite independentes. Usar uma barreira para controlar a ordem.
+Todos os cenários abaixo são requisitos para o recurso correspondente. Exercitar concorrência com duas conexões reais ao PostgreSQL e duas cópias SQLite independentes. Usar uma barreira para controlar a ordem. Cada agente suportado (Claude Code e Codex) deve possuir testes de integração dedicados validando Skills, MCP, Hooks, detecção/instalação/desinstalação limpa e a invariante de `off`. A stack remota deve passar por validação de desempenho visando VPS de **1 vCPU e 1 GB de RAM**.
 
 | ID | Cenário | Resultado exigido |
 |---|---|---|
