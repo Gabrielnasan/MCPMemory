@@ -5,11 +5,11 @@ Revises:
 Create Date: 2026-12-21 10:20:00.000000
 """
 
-from collections.abc import Sequence
 import re
+from collections.abc import Sequence
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision: str = "0001_least_privilege_baseline"
 down_revision: str | None = None
@@ -84,12 +84,12 @@ def downgrade() -> None:
     app_role = _get_validated_app_role()
     quoted_role = _quote_role(app_role)
 
-    op.execute(
-        sa.text(
-            f"ALTER DEFAULT PRIVILEGES IN SCHEMA public "
-            f"REVOKE USAGE, SELECT ON SEQUENCES FROM {quoted_role}"
-        )
+    # Role identifier is validated against _APP_ROLE_PATTERN and quoted by the SQLAlchemy dialect.
+    revoke_sequences_ddl = (
+        "ALTER DEFAULT PRIVILEGES IN SCHEMA public "  # noqa: S608
+        f"REVOKE USAGE, SELECT ON SEQUENCES FROM {quoted_role}"
     )
+    op.execute(sa.text(revoke_sequences_ddl))
     op.execute(
         sa.text(
             f"ALTER DEFAULT PRIVILEGES IN SCHEMA public "

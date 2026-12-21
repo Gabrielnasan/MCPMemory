@@ -1,8 +1,8 @@
 """FastAPI application factory with liveness and readiness probes."""
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-import logging
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse

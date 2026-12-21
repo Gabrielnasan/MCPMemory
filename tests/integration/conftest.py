@@ -1,14 +1,14 @@
 """Disposable PostgreSQL fixtures for integration tests."""
 
+import os
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-import os
-import uuid
 
+import pytest
 from alembic import command
 from alembic.config import Config
-import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine.url import make_url
 
@@ -51,13 +51,9 @@ def _ensure_role(admin_url: str, role_name: str, password: str, attributes: str)
                 {"role_name": role_name},
             ).scalar()
             if exists is None:
-                conn.execute(
-                    text(f"CREATE ROLE {quoted_role} {attributes} PASSWORD '{password}'")
-                )
+                conn.execute(text(f"CREATE ROLE {quoted_role} {attributes} PASSWORD '{password}'"))
             else:
-                conn.execute(
-                    text(f"ALTER ROLE {quoted_role} {attributes} PASSWORD '{password}'")
-                )
+                conn.execute(text(f"ALTER ROLE {quoted_role} {attributes} PASSWORD '{password}'"))
     finally:
         engine.dispose()
 

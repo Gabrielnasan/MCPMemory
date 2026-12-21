@@ -1,8 +1,8 @@
 """Alembic migration environment configured for PostgreSQL online execution."""
 
-from logging.config import fileConfig
 import os
 import re
+from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import create_engine, pool

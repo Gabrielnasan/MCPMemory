@@ -1,7 +1,7 @@
 """Integration tests for /readyz against a live PostgreSQL instance."""
 
-from fastapi.testclient import TestClient
 import pytest
+from fastapi.testclient import TestClient
 
 from mcpmemory.config import ServerSettings
 from mcpmemory.server.app import create_app
