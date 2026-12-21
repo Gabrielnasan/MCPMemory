@@ -27,6 +27,7 @@ server = [
 
 [project.scripts]
 mem = "mcpmemory.client.cli:main"
+mem-server-admin = "mcpmemory.server.admin_cli:main"
 
 [dependency-groups]
 dev = [
