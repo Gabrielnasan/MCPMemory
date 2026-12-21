@@ -58,7 +58,7 @@ docker compose down -v
 
 ## Ambiente descartável de testes (`compose.test.yaml`)
 
-Para testes automatizados, utilize `compose.test.yaml`, que sobe apenas um PostgreSQL em `tmpfs` na porta `127.0.0.1:55432` sem tocar nos dados da stack de desenvolvimento:
+Para testes automatizados, utilize `compose.test.yaml`, que sobe apenas um PostgreSQL em `tmpfs` na porta `127.0.0.1:15432` (configurável via `MEM_TEST_POSTGRES_PORT`) sem tocar nos dados da stack de desenvolvimento:
 
 ```bash
 docker compose -f compose.test.yaml up -d --wait

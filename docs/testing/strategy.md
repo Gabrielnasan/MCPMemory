@@ -56,7 +56,7 @@ A estratégia de testes do **MCPMemory** segue a seção 8 de [spec.md](../../sp
 docker compose -f compose.test.yaml up -d --wait
 
 # 2. Executar suíte completa exigindo PostgreSQL
-MEM_TEST_ADMIN_DATABASE_URL=postgresql+psycopg://postgres:postgres@127.0.0.1:55432/postgres \
+MEM_TEST_ADMIN_DATABASE_URL=postgresql+psycopg://postgres:postgres@127.0.0.1:15432/postgres \
 MEM_REQUIRE_POSTGRES=1 \
 uv run --frozen pytest --cov --cov-report=term-missing
 

@@ -48,7 +48,7 @@ uv run --frozen pytest tests/unit
 
 ### Suíte completa com PostgreSQL descartável
 
-Suba o PostgreSQL de testes (dados em `tmpfs`, porta `127.0.0.1:55432`):
+Suba o PostgreSQL de testes (dados em `tmpfs`, porta `127.0.0.1:15432`, configurável via `MEM_TEST_POSTGRES_PORT`):
 
 ```bash
 docker compose -f compose.test.yaml up -d --wait
@@ -57,7 +57,7 @@ docker compose -f compose.test.yaml up -d --wait
 Execute a suíte exigindo PostgreSQL real (no PowerShell):
 
 ```powershell
-$env:MEM_TEST_ADMIN_DATABASE_URL = "postgresql+psycopg://postgres:postgres@127.0.0.1:55432/postgres"
+$env:MEM_TEST_ADMIN_DATABASE_URL = "postgresql+psycopg://postgres:postgres@127.0.0.1:15432/postgres"
 $env:MEM_REQUIRE_POSTGRES = "1"
 uv run --frozen pytest --cov --cov-report=term-missing
 ```
@@ -65,7 +65,7 @@ uv run --frozen pytest --cov --cov-report=term-missing
 No Linux/macOS:
 
 ```bash
-MEM_TEST_ADMIN_DATABASE_URL=postgresql+psycopg://postgres:postgres@127.0.0.1:55432/postgres \
+MEM_TEST_ADMIN_DATABASE_URL=postgresql+psycopg://postgres:postgres@127.0.0.1:15432/postgres \
 MEM_REQUIRE_POSTGRES=1 \
 uv run --frozen pytest --cov --cov-report=term-missing
 ```
