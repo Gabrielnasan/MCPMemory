@@ -1,0 +1,61 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      MEM_OWNER_DB_PASSWORD: ${MEM_OWNER_DB_PASSWORD:?Set MEM_OWNER_DB_PASSWORD in .env}
+      MEM_APP_DB_PASSWORD: ${MEM_APP_DB_PASSWORD:?Set MEM_APP_DB_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d mem"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      MEM_MIGRATION_DATABASE_URL: postgresql+psycopg://mem_owner:${MEM_OWNER_DB_PASSWORD:?Set MEM_OWNER_DB_PASSWORD in .env}@db:5432/mem
+      MEM_APP_DB_ROLE: ${MEM_APP_DB_ROLE:-mem_app}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    environment:
+      MEM_DATABASE_URL: postgresql+psycopg://mem_app:${MEM_APP_DB_PASSWORD:?Set MEM_APP_DB_PASSWORD in .env}@db:5432/mem
+      MEM_ENVIRONMENT: ${MEM_ENVIRONMENT:-development}
+      MEM_LOG_LEVEL: ${MEM_LOG_LEVEL:-INFO}
+    ports:
+      - "127.0.0.1:${MEM_API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+volumes:
+  pgdata:
