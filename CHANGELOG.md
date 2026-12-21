@@ -8,6 +8,15 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ### Adicionado
 
+- **F01 (`feat/identity-projects`):**
+  - Camada de domínio pura (`src/mcpmemory/domain/`) com papéis (`reader`, `collaborator`, `owner`), estados de usuário/projeto, validação de `slug`/`username` e geração/hash SHA-256 de tokens pessoais (`mem_pat_...`) com mascaramento em `repr`.
+  - Migração Alembic `0002_identity_projects_rls` criando `users`, `personal_access_tokens`, `workspaces`, `workspace_memberships`, `project_id_registry`, `projects`, `project_memberships`, funções `SECURITY DEFINER`, triggers de imutabilidade de UUID/metadados e políticas RLS para `mem_app` (`NOBYPASSRLS`).
+  - Autenticação Bearer (`app_authenticate_token`), contexto RLS transacional (`user_transaction`), endpoints `/v1/me`, `/v1/projects`, `/v1/projects/{id}` e `/v1/projects/{id}/members`.
+  - CLI administrativa do servidor (`mem-server-admin bootstrap-user`, `issue-token`, `revoke-token`).
+  - Comandos cliente `mem login` (exige TTY interativo ou `--token-stdin`, HTTPS obrigatório fora de loopback explícito) e `mem projects` / `mem project` (`list`, `create`).
+  - Testes unitários de domínio/CLI e testes de integração em PostgreSQL 17 comprovando RLS, ausência de vazamento entre conexões do pool, imutabilidade de UUID excluído e fluxo E2E CLI → API → PostgreSQL.
+- **F00 (`infra/project-foundation`, PR #1):**
+
 - Fundação do repositório Git, licença Apache-2.0, `.gitignore`, `.gitattributes` e `.editorconfig`.
 - Projeto Python 3.12+ gerenciado por `uv` (`pyproject.toml` e `uv.lock`) com `ruff`, `mypy --strict`, `pytest`, `pytest-cov`, `pip-audit` e `pre-commit`.
 - Separação entre dependências leves do cliente local (`httpx`, `pydantic`, `pydantic-settings`) e extra opcional de servidor (`mcpmemory[server]`: `fastapi`, `uvicorn`, `sqlalchemy`, `psycopg[binary]`, `alembic`).
