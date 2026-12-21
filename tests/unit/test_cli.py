@@ -37,13 +37,13 @@ def test_cli_rejects_unknown_command() -> None:
 
 def test_cli_import_does_not_load_server_dependencies() -> None:
     script = (
-        "import sys; "
-        "import mcpmemory; "
-        "from mcpmemory.client.cli import main; "
-        "assert main.__name__ == 'main'; "
-        "forbidden = ('fastapi', 'sqlalchemy', 'psycopg', 'alembic'); "
-        "loaded = [mod for mod in forbidden if mod in sys.modules]; "
-        "assert not loaded, f'Server dependencies loaded by CLI: {loaded}'; "
+        "import sys\n"
+        "import mcpmemory\n"
+        "from mcpmemory.client.cli import main\n"
+        "assert main.__name__ == 'main'\n"
+        "forbidden = ('fastapi', 'sqlalchemy', 'psycopg', 'alembic')\n"
+        "loaded = [mod for mod in forbidden if mod in sys.modules]\n"
+        "assert not loaded, f'Server dependencies loaded by CLI: {loaded}'\n"
         "try:\n"
         "    main(['--version'])\n"
         "except SystemExit as exc:\n"
