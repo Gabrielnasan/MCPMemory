@@ -1,24 +1,24 @@
 {
-  admin off
+	admin off
 }
 
 :2020 {
-  respond /caddy-health "ok" 200
+	respond /caddy-health "ok" 200
 }
 
 {$MEM_CADDY_SITE_ADDRESS:localhost} {
-  encode zstd gzip
+	encode zstd gzip
 
-  header {
-    X-Content-Type-Options "nosniff"
-    X-Frame-Options "DENY"
-    Referrer-Policy "no-referrer"
-    -Server
-  }
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
 
-  request_body {
-    max_size 2MB
-  }
+	request_body {
+		max_size 2MB
+	}
 
-  reverse_proxy api:8000
+	reverse_proxy api:8000
 }
