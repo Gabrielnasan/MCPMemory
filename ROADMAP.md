@@ -12,7 +12,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
 | ID | Funcionalidade | Prioridade | Dependências | Cenários / Validação | Status | Branch / PR |
 |---|---|---|---|---|---|---|
 | F00 | Fundação técnica, separação cliente/servidor e stack Caddy HTTPS | P0 | — | Ciclo Alembic, isolamento do cliente base, smoke HTTPS + backup | Concluído | `infra/project-foundation` ([PR #1](https://github.com/Gabrielnasan/MCPMemory/pull/1)) |
-| F01 | Identidade, projetos, papéis e RLS | P0 | F00 | Authz, RLS com `mem_app` (`NOBYPASSRLS`), `login` seguro e `projects` | Em revisão | `feat/identity-projects` ([PR #2](https://github.com/Gabrielnasan/MCPMemory/pull/2)) |
+| F01 | Identidade, projetos, papéis e RLS | P0 | F00 | Authz, RLS com `mem_app` (`NOBYPASSRLS`), `login` seguro e `projects` | Em revisão | `feat/identity-projects` ([PR #5](https://github.com/Gabrielnasan/MCPMemory/pull/5)) |
 | F02 | Log de operações aditivas e paginação | P0 | F01 | T01 (servidor), T02, T03 | Pendente | `feat/operation-log` |
 | F03 | Cliente SQLite, CLI base e sincronização incremental | P0 | F02 | T01 (E2E), T05, T06, T10 | Pendente | `feat/client-sync` |
 | F04 | Versionamento, revisões, remoções e conflitos | P1 | F03 | T04, T03 (variações), T15 (parcial) | Pendente | `feat/conflict-resolution` |
@@ -62,7 +62,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - UUID de projeto nunca é reutilizado; tokens em texto puro nunca são persistidos ou logados.
 - **Testes necessários:** Testes unitários de papéis/permissões; testes de integração PostgreSQL validando RLS com `mem_app`; contratos HTTP de `GET/POST /v1/projects` e rejeição de tokens inválidos/revogados.
 - **Status de implementação:** Em revisão.
-- **Branch / PR:** `feat/identity-projects` / [PR #2](https://github.com/Gabrielnasan/MCPMemory/pull/2).
+- **Branch / PR:** `feat/identity-projects` / [PR #5](https://github.com/Gabrielnasan/MCPMemory/pull/5).
 
 ### F02 — Log de operações aditivas e paginação ordenada
 
