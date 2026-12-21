@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from mcpmemory.domain.models import ProjectState, Role
+from mcpmemory.domain.operations import MemoryType, OperationKind
 
 
 class WorkspaceResponse(BaseModel):
@@ -66,3 +67,92 @@ class UpsertProjectMemberRequest(BaseModel):
     """Request body for adding or updating a project member role."""
 
     role: Role
+
+
+class MemoryPayloadSchema(BaseModel):
+    """Validated payload inside an append-only operation submission."""
+
+    type: MemoryType
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=65_536)
+    components: list[str] = Field(default_factory=list, max_length=32)
+    task: str | None = Field(default=None, max_length=128)
+    branch: str | None = Field(default=None, max_length=128)
+    commit: str | None = Field(default=None, max_length=128)
+
+
+class SubmitOperationRequest(BaseModel):
+    """Request body matching spec section 3.1 operation contract."""
+
+    operation_id: UUID
+    generation: int = Field(ge=1)
+    base_rev: int = Field(ge=0)
+    kind: OperationKind
+    memory_id: UUID
+    expected_version: int | None = None
+    payload: MemoryPayloadSchema
+
+
+class OperationReceiptResponse(BaseModel):
+    """Server acknowledgement returned for committed or replayed operations."""
+
+    operation_id: UUID
+    generation: int
+    event_rev: int
+    item_version: int
+    head_at_commit: int
+    previous_head: int
+    behind_at_submit: bool
+    sync_required: bool
+
+
+class ProjectStatusResponse(BaseModel):
+    """Lightweight project revision marker for sync cycles."""
+
+    project_id: UUID
+    slug: str
+    state: str
+    generation: int
+    head_rev: int
+    role: str
+
+
+class EventPayloadResponse(BaseModel):
+    """Event content payload (or null title/body when purged)."""
+
+    type: str
+    title: str | None
+    body: str | None
+    components: list[str]
+    task: str | None
+    branch: str | None
+    commit: str | None
+
+
+class MemoryEventResponse(BaseModel):
+    """Single ordered event returned by the incremental events endpoint."""
+
+    rev: int
+    generation: int
+    operation_id: UUID
+    kind: str
+    actor_id: UUID
+    actor_username: str
+    memory_id: UUID
+    item_version: int
+    base_rev: int
+    purged_at: datetime | None
+    created_at: datetime
+    payload: EventPayloadResponse
+
+
+class EventPageResponse(BaseModel):
+    """Paginated response for the half-open interval (after, until]."""
+
+    project_id: UUID
+    generation: int
+    after: int
+    until: int
+    next_after: int
+    has_more: bool
+    events: list[MemoryEventResponse]
