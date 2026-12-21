@@ -9,12 +9,13 @@ Memória colaborativa para agentes de IA, implementando a especificação em [sp
 
 ## Estado atual
 
-Este repositório encontra-se na fase **F00 — Fundação técnica** (`infra/project-foundation`):
+O projeto concluiu a fase **F00** (fundação técnica, [PR #1](https://github.com/Gabrielnasan/MCPMemory/pull/1)) e encontra-se na fase **F01 — Identidade, espaços de trabalho, projetos, papéis e RLS** (`feat/identity-projects`):
 
 - Pacote base leve do cliente (`mcpmemory`) desacoplado do extra opcional de servidor (`mcpmemory[server]`).
-- Factory FastAPI com `GET /healthz`, `GET /readyz` e pool SQLAlchemy configurável (`db_pool_size`, `db_max_overflow`).
-- Ponto de entrada inicial da CLI `mem` (`mem --version`).
-- Migração baseline do Alembic (`0001_least_privilege_baseline`) validando `NOSUPERUSER` e `NOBYPASSRLS`.
+- Camada de domínio pura (`src/mcpmemory/domain/`) para identidade, papéis (`reader`, `collaborator`, `owner`), projetos e tokens pessoais (`mem_pat_...` com hash SHA-256).
+- Migrações Alembic `0001_least_privilege_baseline` e `0002_identity_projects_rls` com **Row-Level Security (RLS)** e registro imutável de UUIDs de projeto.
+- API FastAPI com `/healthz`, `/readyz`, `/v1/me`, `/v1/projects`, `/v1/projects/{id}` e `/v1/projects/{id}/members`.
+- CLI administrativa `mem-server-admin` (`bootstrap-user`, `issue-token`, `revoke-token`) e comandos cliente `mem login` (seguro, via TTY ou `--token-stdin`) e `mem projects` / `mem project` (`list`, `create`).
 - Stack remota Docker Compose (`db`, `migrate`, `api`, `caddy` HTTPS e perfil `backup`) calibrada para orçamento agregado de `672m` (< 1 GB RAM), além de `compose.test.yaml` para testes com PostgreSQL descartável.
 - Pipeline de CI no GitHub Actions (lint, tipos, cliente standalone, testes em Python 3.12/3.14 com PostgreSQL 17, ciclo de migrações, auditoria, validação do Caddyfile, smoke HTTPS e backup).
 

@@ -45,6 +45,27 @@ curl -fsSk --resolve localhost:8443:127.0.0.1 https://localhost:8443/readyz
 
 Resposta esperada em ambos: `{"status":"ok"}`.
 
+## Provisionamento inicial de usuário e token (F01)
+
+Com a stack em execução, utilize a CLI administrativa `mem-server-admin` (requer acesso às variáveis de `mem_owner`, nunca expostas ao agente):
+
+```bash
+docker compose exec -e MEM_MIGRATION_DATABASE_URL="postgresql+psycopg://mem_owner:<senha>@db:5432/mem" \
+  api mem-server-admin bootstrap-user \
+  --username gabriel \
+  --display-name "Gabriel" \
+  --workspace leds \
+  --workspace-role owner
+```
+
+O token (`mem_pat_...`) é exibido **uma única vez**. Na máquina local, autentique-se em um terminal interativo (nunca informe o token no prompt do agente):
+
+```bash
+mem login --server https://memoria.seudominio.com
+mem projects list
+mem project create meu-projeto --name "Meu Projeto"
+```
+
 ## Produção em VPS Linux
 
 No arquivo `.env` da VPS:

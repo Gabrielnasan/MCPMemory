@@ -1,6 +1,10 @@
-"""Database engine helpers for the MCPMemory server."""
+"""Database engine and transaction helpers for the MCPMemory server."""
 
-from sqlalchemy import Engine, create_engine
+from collections.abc import Iterator
+from contextlib import contextmanager
+from uuid import UUID
+
+from sqlalchemy import Connection, Engine, create_engine, text
 
 
 def create_db_engine(
@@ -16,3 +20,14 @@ def create_db_engine(
         pool_size=pool_size,
         max_overflow=max_overflow,
     )
+
+
+@contextmanager
+def user_transaction(engine: Engine, user_id: UUID) -> Iterator[Connection]:
+    """Open a transaction scoped to the authenticated user via SET LOCAL semantics."""
+    with engine.begin() as connection:
+        connection.execute(
+            text("SELECT set_config('app.user_id', :user_id, true)"),
+            {"user_id": str(user_id)},
+        )
+        yield connection

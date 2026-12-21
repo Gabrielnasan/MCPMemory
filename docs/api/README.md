@@ -2,21 +2,44 @@
 
 A API do **MCPMemory** é implementada com FastAPI e expõe documentação OpenAPI interativa em `/docs` e esquema JSON em `/openapi.json` quando executada localmente.
 
-## Endpoints disponíveis (F00 — Fundação)
+## Autenticação (`v1`)
 
-| Método | Caminho | Descrição | Respostas |
-|---|---|---|---|
-| `GET` | `/healthz` | Probe de vivacidade (*liveness*). Não acessa o banco de dados. | `200 {"status": "ok"}` |
-| `GET` | `/readyz` | Probe de prontidão (*readiness*). Executa `SELECT 1` usando o papel de runtime (`mem_app`). | `200 {"status": "ok"}` ou `503 {"status": "unavailable"}` |
+Os endpoints sob `/v1/*` exigem token de acesso pessoal opaco no cabeçalho HTTP:
 
-### Comportamento de logs em falha
+```http
+Authorization: Bearer mem_pat_<segredo>
+```
 
-Quando `/readyz` falha ao conectar ao PostgreSQL, a API registra apenas o nome da classe de exceção SQLAlchemy em nível `WARNING`, sem registrar strings de conexão, senhas ou detalhes sensíveis.
+- Tokens são armazenados no PostgreSQL exclusivamente como hash **SHA-256** (`personal_access_tokens`).
+- Emissão e revogação acontecem pela CLI administrativa do servidor (`mem-server-admin`), nunca pelo prompt do LLM.
+- Tokens ausentes, malformados, expirados, revogados ou pertencentes a usuários desativados retornam `401` com `WWW-Authenticate: Bearer`.
+- Em toda transação autenticada, a API define `set_config('app.user_id', <user_id>, true)` para que as políticas **RLS** do PostgreSQL imponham o isolamento mesmo sob pool de conexões.
 
-## Contratos planejados (`v1`)
+## Formato padrão de erro
 
-Os endpoints de negócio serão adicionados nas próximas entregas do [ROADMAP.md](../../ROADMAP.md):
+```json
+{
+  "error": {
+    "code": "project_exists",
+    "message": "An active project with this slug already exists in the workspace."
+  }
+}
+```
 
-- **F01:** `GET /v1/projects`, `POST /v1/projects` (autenticação por token pessoal + RLS).
+## Endpoints disponíveis
+
+| Método | Caminho | Autenticação | Descrição | Respostas principais |
+|---|---|---|---|---|
+| `GET` | `/healthz` | Não | Probe de vivacidade (*liveness*). Não acessa o banco. | `200 {"status": "ok"}` |
+| `GET` | `/readyz` | Não | Probe de prontidão (*readiness*). Executa `SELECT 1` sob `mem_app`. | `200 {"status": "ok"}` ou `503` |
+| `GET` | `/v1/me` | Bearer | Retorna identidade autenticada e workspaces visíveis. | `200`, `401` |
+| `GET` | `/v1/projects` | Bearer | Lista projetos não excluídos visíveis ao usuário (filtro opcional `workspace_id`). | `200`, `401` |
+| `POST` | `/v1/projects` | Bearer | Cria projeto com UUID gerado no servidor (`generation=1`, `head_rev=0`) e define o criador como `owner`. Exige `collaborator`/`owner` no workspace. | `201`, `400`, `401`, `403`, `409` |
+| `GET` | `/v1/projects/{project_id}` | Bearer | Consulta metadados de um projeto visível ao usuário. | `200`, `401`, `404` |
+| `GET` | `/v1/projects/{project_id}/members` | Bearer | Lista membros do projeto. | `200`, `401`, `404` |
+| `PUT` | `/v1/projects/{project_id}/members/{username}` | Bearer | Adiciona ou altera o papel de um membro ativo do mesmo workspace no projeto. Apenas `owner`. Protege contra rebaixar o último `owner` (`409 last_owner`). | `200`, `401`, `403`, `404`, `409` |
+
+## Contratos planejados
+
 - **F02:** `POST /v1/projects/{id}/operations`, `GET /v1/projects/{id}/status`, `GET /v1/projects/{id}/events`.
-- **F08–F13:** busca textual, grafo (`relations`/`impact`), administração de projetos, exportação JSONL, SSE e fotografias consistentes.
+- **F04–F12:** revisões/remoções, busca textual, grafo (`relations`/`impact`), administração de projetos, exportação JSONL, SSE e fotografias consistentes.
