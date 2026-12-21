@@ -2,39 +2,45 @@
 
 Memória colaborativa para agentes de IA, implementando a especificação em [spec.md](spec.md) sob as regras de engenharia de [AGENTS.md](AGENTS.md).
 
-O objetivo do projeto é conectar agentes de programação de pessoas diferentes a uma memória compartilhada por projeto, com privacidade local por padrão, compartilhamento seletivo com revisão humana, sincronização incremental sem perda de contribuições concorrentes, busca textual independente de LLMs e grafo explícito de dependências.
+- **Repositório:** https://github.com/Gabrielnasan/MCPMemory
+- **Cliente local nativo:** Python 3.12+ e `uv`, SQLite local, MCP via `stdio`, Skills nativas e Hooks para **Claude Code** e **Codex**, sem exigir Docker, PostgreSQL ou serviços externos para uso individual.
+- **Servidor remoto Linux:** Docker Engine + Docker Compose com **Caddy (HTTPS)**, **FastAPI** e **PostgreSQL 17** (RLS + menor privilégio), backups e limites de recursos visando VPS de **1 vCPU e 1 GB de RAM**.
+- **Sem painel web na v1.0:** gerenciamento cotidiano diretamente no chat do agente (19 subcomandos e linguagem natural) ou pela CLI `mem`.
 
 ## Estado atual
 
-Este repositório encontra-se na fase **F00 — Fundação técnica do projeto** (`infra/project-foundation`):
+Este repositório encontra-se na fase **F00 — Fundação técnica** (`infra/project-foundation`):
 
-- Estrutura de pacote Python (`src/mcpmemory/`) com `uv`, `ruff`, `mypy` (strict) e `pytest`.
-- Aplicação FastAPI inicial com probes `GET /healthz` e `GET /readyz`.
+- Pacote base leve do cliente (`mcpmemory`) desacoplado do extra opcional de servidor (`mcpmemory[server]`).
+- Factory FastAPI com `GET /healthz`, `GET /readyz` e pool SQLAlchemy configurável (`db_pool_size`, `db_max_overflow`).
 - Ponto de entrada inicial da CLI `mem` (`mem --version`).
-- Migração baseline do Alembic (`0001_least_privilege_baseline`) exigindo papéis PostgreSQL de menor privilégio (`NOSUPERUSER` e `NOBYPASSRLS`).
-- Stack Docker Compose para desenvolvimento (`compose.yaml`) e PostgreSQL descartável para testes (`compose.test.yaml`).
-- Pipeline de CI no GitHub Actions, Dependabot e `pre-commit`.
+- Migração baseline do Alembic (`0001_least_privilege_baseline`) validando `NOSUPERUSER` e `NOBYPASSRLS`.
+- Stack remota Docker Compose (`db`, `migrate`, `api`, `caddy` HTTPS e perfil `backup`) calibrada para orçamento agregado de `672m` (< 1 GB RAM), além de `compose.test.yaml` para testes com PostgreSQL descartável.
+- Pipeline de CI no GitHub Actions (lint, tipos, cliente standalone, testes em Python 3.12/3.14 com PostgreSQL 17, ciclo de migrações, auditoria, validação do Caddyfile, smoke HTTPS e backup).
 
-> **Aviso de proteção:** o cliente de memória (`mem status`, `mem check`, `mem sync`) ainda não está implementado nesta etapa; portanto, não há proteção ativa contra contexto desatualizado no repositório (conforme item 4 de [AGENTS.md](AGENTS.md)).
+> **Aviso de proteção:** o cliente de memória (`mem status`, `mem check`, `mem sync`) ainda não está implementado nesta etapa; portanto, **não há proteção ativa contra contexto atrasado** no repositório (conforme item 4 de [AGENTS.md](AGENTS.md)).
 
 Consulte [ROADMAP.md](ROADMAP.md) para o plano completo até a versão 1.0.
 
 ## Requisitos
 
-- Python 3.12 ou superior
-- [uv](https://docs.astral.sh/uv/) (gerenciamento de ambiente e `uv.lock`)
-- Docker e Docker Compose (para PostgreSQL descartável nos testes de integração e para o ambiente completo)
+- **Cliente local:** Python 3.12+ e [uv](https://docs.astral.sh/uv/) (não exige Docker nem PostgreSQL).
+- **Desenvolvimento completo / servidor remoto:** Docker Engine e Docker Compose.
 
-## Instalação para desenvolvimento
+## Instalação
+
+### Somente cliente local (sem Docker/PostgreSQL)
 
 ```bash
-uv sync --all-groups
-uv run --frozen mem --version
+uv sync --frozen --no-dev
+uv run --frozen --no-dev mem --version
 ```
 
-Para ativar as verificações locais de commit:
+### Ambiente de desenvolvimento completo (inclui extra `[server]`)
 
 ```bash
+uv sync --all-groups --extra server
+uv run --frozen mem --version
 uv run --frozen pre-commit install
 ```
 
@@ -48,31 +54,21 @@ uv run --frozen pytest tests/unit
 
 ### Suíte completa com PostgreSQL descartável
 
-Suba o PostgreSQL de testes (dados em `tmpfs`, porta `127.0.0.1:15432`, configurável via `MEM_TEST_POSTGRES_PORT`):
-
-```bash
-docker compose -f compose.test.yaml up -d --wait
-```
-
-Execute a suíte exigindo PostgreSQL real (no PowerShell):
-
 ```powershell
+# PowerShell
+docker compose -f compose.test.yaml up -d --wait
 $env:MEM_TEST_ADMIN_DATABASE_URL = "postgresql+psycopg://postgres:postgres@127.0.0.1:15432/postgres"
 $env:MEM_REQUIRE_POSTGRES = "1"
 uv run --frozen pytest --cov --cov-report=term-missing
+docker compose -f compose.test.yaml down -v
 ```
 
-No Linux/macOS:
-
 ```bash
+# Linux / macOS
+docker compose -f compose.test.yaml up -d --wait
 MEM_TEST_ADMIN_DATABASE_URL=postgresql+psycopg://postgres:postgres@127.0.0.1:15432/postgres \
 MEM_REQUIRE_POSTGRES=1 \
 uv run --frozen pytest --cov --cov-report=term-missing
-```
-
-Ao terminar, derrube o contêiner de testes:
-
-```bash
 docker compose -f compose.test.yaml down -v
 ```
 
@@ -84,43 +80,51 @@ uv run --frozen ruff format --check .
 uv run --frozen mypy
 ```
 
-## Execução com Docker Compose
+## Stack remota com Docker Compose e Caddy HTTPS
 
-1. Copie `.env.example` para `.env` e ajuste as senhas (use caracteres seguros para URL).
-2. Suba o banco, as migrações automáticas e a API:
+1. Copie `.env.example` para `.env` e ajuste as senhas.
+2. Suba banco, migrações, API e proxy Caddy:
 
 ```bash
 docker compose up -d --build --wait
 ```
 
-3. Verifique a saúde da API:
+3. Teste os probes via HTTPS:
 
 ```bash
-curl -fsS http://127.0.0.1:8000/healthz
-curl -fsS http://127.0.0.1:8000/readyz
+curl -fsSk --resolve localhost:8443:127.0.0.1 https://localhost:8443/healthz
+curl -fsSk --resolve localhost:8443:127.0.0.1 https://localhost:8443/readyz
 ```
 
-4. Para encerrar:
+4. Execute um backup validado sob demanda:
+
+```bash
+docker compose --profile backup run --rm backup
+```
+
+5. Encerre:
 
 ```bash
 docker compose down
 ```
 
+Consulte [docs/deployment/local-compose.md](docs/deployment/local-compose.md) para detalhes de configuração em VPS Linux.
+
 ## Documentação
 
-- [Especificação do produto](spec.md)
+- [Especificação do produto (v0.4)](spec.md)
 - [Instruções para agentes](AGENTS.md)
 - [Roadmap para v1.0](ROADMAP.md)
 - [Visão geral da arquitetura](docs/architecture/overview.md)
-- [Análise crítica da especificação e riscos](docs/architecture/spec-analysis.md)
-- [Registros de decisões arquiteturais (ADRs)](docs/adr/0001-record-architecture-decisions.md)
+- [Análise técnica da especificação e riscos](docs/architecture/spec-analysis.md)
+- [ADRs (`0001`–`0008`)](docs/adr/0001-record-architecture-decisions.md)
 - [Documentação da API](docs/api/README.md)
 - [Estratégia de testes](docs/testing/strategy.md)
-- [Guia de implantação local com Compose](docs/deployment/local-compose.md)
+- [Implantação com Docker Compose e Caddy HTTPS](docs/deployment/local-compose.md)
 - [Guia de contribuição](CONTRIBUTING.md)
 - [Política de segurança](SECURITY.md)
 - [Histórico de alterações](CHANGELOG.md)
 
 ## Licença
 
-Licenciado sob a [Apache License 2.0](LICENSE) (provisória na fase de fundação; sujeita à confirmação do mantenedor).
+Distribuído sob a licença [Apache License 2.0](LICENSE).

@@ -56,7 +56,7 @@ docker compose -f compose.test.yaml config --quiet
 git diff --check main...HEAD
 ```
 
-Execute os testes com PostgreSQL descartável real:
+Execute os testes com PostgreSQL descartável real (com `uv sync --all-groups --extra server`):
 
 ```bash
 docker compose -f compose.test.yaml up -d --wait

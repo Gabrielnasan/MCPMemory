@@ -19,9 +19,11 @@ Além disso, [AGENTS.md](../../AGENTS.md) sugere módulos como `src/domain/`, `s
 
 Adotar um monólito modular sob o pacote instalável `src/mcpmemory/` com subpacotes criados conforme a necessidade (`domain/`, `server/`, `client/`, `adapters/`, `graph/`, `retrieval/`):
 
-- **Servidor:** FastAPI com endpoints síncronos (executados no threadpool do Starlette; streaming SSE futuro em F12 será um endpoint assíncrono isolado), SQLAlchemy 2 Core, `psycopg[binary]` v3, Alembic e `pydantic`/`pydantic-settings`.
-- **Cliente:** `sqlite3` da biblioteca padrão, `httpx` para chamadas HTTP e `argparse` para a CLI `mem` (evitando Typer/Rich como dependências obrigatórias de runtime).
+- **Cliente base (`mcpmemory`):** `sqlite3` da biblioteca padrão, `httpx` para chamadas HTTP/HTTPS, `pydantic`/`pydantic-settings` e `argparse` para a CLI `mem` (sem exigir Docker, PostgreSQL, FastAPI ou SQLAlchemy).
+- **Servidor remoto (`mcpmemory[server]`):** FastAPI com endpoints síncronos (executados no threadpool do Starlette; streaming SSE futuro será um endpoint assíncrono isolado), SQLAlchemy 2 Core, `psycopg[binary]` v3, Alembic e Uvicorn.
 - **Empacotamento e qualidade:** `uv` com `uv.lock`, backend `hatchling`, `ruff`, `mypy --strict`, `pytest`, `pytest-cov`, `pip-audit` e `pre-commit`.
+
+Veja também o [ADR 0007](0007-local-native-client-and-lean-remote-server.md) para a separação de dependências e o orçamento da VPS Linux (1 vCPU / 1 GB RAM).
 
 ## Consequências
 

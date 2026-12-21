@@ -1,72 +1,57 @@
-# Análise Técnica da Especificação, Inconsistências e Riscos
+# Análise Técnica da Especificação, Decisões e Riscos
 
-Este documento registra a revisão crítica de [spec.md](../../spec.md) e [AGENTS.md](../../AGENTS.md) realizada antes do início da implementação, destacando inconsistências encontradas, trade-offs técnicos e riscos a monitorar ao longo da entrega até a v1.0.
+Este documento registra a revisão crítica de [spec.md](../../spec.md) e [AGENTS.md](../../AGENTS.md), os trade-offs arquiteturais assumidos e os riscos a monitorar ao longo do desenvolvimento até a v1.0.
 
-> Nenhuma alteração foi feita em `spec.md` ou `AGENTS.md`. Os pontos que exigem decisão de produto estão sinalizados para aprovação do mantenedor.
+## 1. Cenários de aceitação (`T01`–`T19`)
 
-## 1. Inconsistência na numeração dos cenários de teste (T01–T19 vs T01–T25)
+- **Decisão confirmada:** manter exatamente os cenários oficiais **`T01`–`T19`** em [spec.md](../../spec.md), sem criar numeração adicional (`T20`–`T25`).
+- Requisitos transversais adicionais (RLS com papel `NOBYPASSRLS`, ciclo de migrações Alembic, backup/restore isolado, testes de integração dedicados para Claude Code e Codex e benchmark de 1 vCPU / 1 GB RAM) são validados diretamente nos respectivos marcos do [ROADMAP.md](../../ROADMAP.md).
 
-- **Achado:** tanto `spec.md` (seção 8) quanto `AGENTS.md` definem exatamente **19 cenários de aceitação (`T01`–`T19`)**. A solicitação do projeto mencionou `T01`–`T25`.
-- **Análise:** não há cenários `T20`–`T25` definidos na especificação atual, embora existam requisitos explícitos nas seções 3.4, 4, 7 e na seção de segurança que merecem cobertura dedicada.
-- **Proposta para aprovação (sem alterar `spec.md` ainda):**
-  - **T20:** Exportação e importação JSONL com remapeamento de pontas de relações e relato de vínculos órfãos (seção 7).
-  - **T21:** Backup com retenção e restauração isolada reaplicando exclusões antes de servir dados (seção 7).
-  - **T22:** Isolamento entre projetos por RLS no PostgreSQL usando papel de runtime sem `SUPERUSER` e sem `BYPASSRLS` (seção 4).
-  - **T23:** Recuperação por fotografia consistente na revisão `S` com troca atômica preservando rascunhos locais (seção 3.4).
-  - **T24:** Ciclo de migrações Alembic (`upgrade` → `downgrade` → `upgrade`) e recuperação de atualização interrompida (AGENTS.md).
-  - **T25:** Alerta de possíveis credenciais na prévia de publicação e ausência de texto privado/tokens em logs e telemetria (seções 2.1 e 4).
+## 2. Organização de pacotes e separação Cliente vs Servidor
 
-## 2. Organização de pacotes (`src/mcpmemory/` vs `src/domain/`)
+- `AGENTS.md` foi atualizado para refletir o layout `src/mcpmemory/{domain,server,client,adapters,graph,retrieval}/`, eliminando risco de colisão de nomes no `sys.path`.
+- As dependências de servidor (`fastapi`, `uvicorn`, `sqlalchemy`, `psycopg`, `alembic`) foram movidas para o extra opcional `mcpmemory[server]`, garantindo instalação local leve e independente de Docker/PostgreSQL (veja [ADR 0007](../adr/0007-local-native-client-and-lean-remote-server.md)).
 
-- **Achado:** `AGENTS.md` sugere caminhos como `src/domain/`, `src/server/` e `src/client/` diretamente sob `src/`.
-- **Análise:** colocar vários pacotes de topo genéricos (`domain`, `server`, `client`) diretamente em `src/` cria risco de colisão de nomes no ambiente Python ao instalar o pacote e dificulta o empacotamento padrão com `hatchling`.
-- **Decisão:** adotar o layout `src/mcpmemory/{domain,server,client,adapters,graph,retrieval}/`, preservando exatamente a divisão de responsabilidades proposta em `AGENTS.md` (registrado no [ADR 0002](../adr/0002-modular-monolith-python-stack.md)).
+## 3. Fronteira de aprovação humana sem painel web na v1.0
 
-## 3. Fronteira de aprovação humana quando a superfície é uma CLI local
+- **Decisão confirmada:** a v1.0 **não** terá painel web; a experiência cotidiana ocorre pela CLI `mem` e diretamente no chat do agente via MCP, Skills e Hooks (veja [ADR 0008](../adr/0008-agent-integration-mcp-skills-hooks.md)).
+- **Risco conhecido e aceito:** como o agente e o usuário executam sob o mesmo usuário do sistema operacional, um processo com shell irrestrito poderia teoricamente invocar subcomandos privilegiados da CLI ou ler arquivos de credenciais.
+- **Mitigações:**
+  1. Nenhuma ferramenta MCP expõe aprovação humana, exclusão/limpeza de projeto ou leitura/escrita de tokens.
+  2. Hooks `PreToolUse` bloqueiam execução de subcomandos privilegiados e acesso aos arquivos de credenciais locais pelo agente.
+  3. Hooks `UserPromptSubmit` vinculam confirmações humanas explícitas à operação/resumo pendente; `login` nunca recebe credenciais no prompt do LLM.
+  4. Suporte opcional a keyring do sistema operacional e declaração transparente dos limites na documentação.
 
-- **Risco crítico:** na fase MVP (antes do painel web F16), um agente de programação com acesso a terminal/shell no mesmo usuário do sistema operacional poderia teoricamente invocar `mem review` ou `mem publish` diretamente, ou ler arquivos de credenciais no disco do usuário.
-- **Mitigações planejadas (F03–F06):**
-  1. Exigir TTY interativo real e digitação de um código de desafio aleatório de uso único para confirmar revisões e publicações na CLI.
-  2. Configurar os hooks (F06) para negar execução de subcomandos privilegiados da CLI (`mem review --confirm`, `mem publish`, `mem project delete/clear`) e leitura do arquivo de credenciais locais.
-  3. Oferecer armazenamento opcional de token no keyring do sistema operacional.
-- **Transparência:** mesmo com essas camadas, a CLI no mesmo usuário do SO não é uma fronteira criptográfica absoluta contra um processo com shell irrestrito. Essa limitação será declarada explicitamente na documentação; o painel web pós-MVP (F16) com sessão autenticada separada oferecerá uma superfície humana mais forte.
+## 4. Limite técnico dos hooks e invariante do comando `off`
 
-## 4. Latência e disponibilidade na checagem `reviewed = applied = head`
+- Adaptadores de hooks (Claude Code e Codex) protegem apenas ferramentas interceptadas; editores externos, terminais separados ou hooks desativados ficam fora de alcance.
+- Clientes sem bloqueio confiável são declarados explicitamente como **“somente aviso”**.
+- O subcomando `off` pausa apenas captura e resumos automáticos locais opcionais, **jamais** contornando as proteções obrigatórias de sincronização (`reviewed = applied = head`) em projetos compartilhados.
 
-- **Risco:** consultar o servidor antes de cada operação de escrita coberta adiciona latência de rede por escrita e bloqueia o modo estrito quando há queda de conectividade.
-- **Decisão:** manter a exigência estrita conforme `spec.md` seção 2.3 (integridade acima de conveniência), configurando timeouts curtos no cliente HTTP, feedback claro em caso de erro de rede e suporte à exceção offline explícita por sessão quando autorizada pelo projeto (F05).
+## 5. Orçamento da VPS remota (1 vCPU / 1 GB de RAM)
 
-## 5. Limite técnico dos hooks em clientes de IA
-
-- **Risco:** adaptadores de hooks (Claude Code / Codex) protegem apenas ferramentas interceptadas; um editor externo, terminal separado ou hook desativado continua fora de alcance, e existe uma pequena janela temporal entre a checagem e a escrita.
-- **Mitigação:** validar cobertura real de ferramentas na versão instalada do cliente, declarar explicitamente “somente aviso” onde não houver bloqueio confiável e manter a validação transacional obrigatória no servidor como última linha de defesa.
+- **Orçamento inicial em `compose.yaml`:** `db` (`320m`, `0.50` CPU) + `api` (`256m`, `0.40` CPU) + `caddy` (`96m`, `0.15` CPU) = **`672m`**, mantendo ~350 MB livres para kernel Linux, Docker Engine e cache de arquivos.
+- **Risco:** picos simultâneos de backup (`128m`), `pg_dump`, SSE ou consultas concorrentes podem pressionar memória em uma VPS real de 1 GB.
+- **Mitigação:** validar empiricamente em `F14` com testes de carga reproduzíveis sob limite real de 1 vCPU e 1 GB RAM antes de publicar a v1.0, ajustando `shared_buffers`, `work_mem`, pool e limites de concorrência com base em medições reais.
 
 ## 6. Concorrência de I/O no FastAPI com SSE futuro
 
-- **Análise:** endpoints REST síncronos sobre `psycopg` 3 síncrono executam no threadpool do Starlette/FastAPI e simplificam drasticamente transações e testes determinísticos. Entretanto, conexões SSE de longa duração (F12) esgotariam o threadpool se implementadas de forma síncrona.
-- **Decisão:** manter o núcleo HTTP/DB síncrono e isolar o streaming SSE em F12 como endpoint assíncrono dedicado (usando `psycopg` async ou `LISTEN/NOTIFY` com conexão assíncrona separada).
+- Endpoints REST síncronos sobre `psycopg` 3 síncrono executam no threadpool do Starlette e simplificam transações e testes determinísticos.
+- Conexões SSE de longa duração (`F11`) devem ser implementadas como endpoint **assíncrono isolado** para não esgotar o threadpool da API (especialmente com apenas 1 worker na VPS de 1 vCPU).
 
 ## 7. Configuração linguística da busca textual no PostgreSQL
 
-- **Questão em aberto para F08:** o projeto mistura termos em português (ex.: *arestas*, *pilastras*) e identificadores de código em inglês (`validateEdge`). Usar apenas o dicionário `portuguese` pode distorcer identificadores técnicos; usar apenas `simple` perde radicalização em português.
-- **Direção recomendada:** combinar busca exata em identificadores/símbolos preservados com índice textual configurável (`simple` + opcional `portuguese` com `unaccent`), a ser validado em F08.
+- Questão em aberto para `F08`: equilibrar termos em português (*arestas*, *pilastras*) e identificadores de código em inglês (`validateEdge`). Direção recomendada: priorizar correspondência exata em identificadores preservados + índice textual configurável (`simple` + opcional `portuguese` com `unaccent`).
 
-## 8. `pgvector` exige imagem PostgreSQL distinta
+## 8. `pgvector` e embeddings locais sob demanda
 
-- **Análise:** a imagem oficial `postgres:17-alpine` não inclui a extensão `pgvector`.
-- **Decisão:** manter `postgres:17-alpine` na instalação padrão (sem dependência de IA/vetores) e introduzir um perfil opcional de Docker Compose (`pgvector/pgvector:pg17`) somente na funcionalidade F15.
+- A imagem padrão `postgres:17-alpine` não inclui `pgvector`, mantendo o servidor enxuto. Na funcionalidade `F13`, um perfil opcional de Docker Compose fornecerá `pgvector/pgvector:pg17`.
+- Os embeddings são gerados no dispositivo local sob demanda e com **liberação automática de recursos ociosos** (*idle unload*) para não competir com IDEs e agentes por RAM.
 
-## 9. Serialização por projeto (`SELECT ... FOR UPDATE`)
+## 9. Risco operacional de workspace dentro do OneDrive
 
-- **Análise:** serializar publicações por projeto garante sequência contígua sem lacunas, mas limita a taxa de escrita simultânea dentro de um único projeto.
-- **Avaliação:** totalmente adequado para a escala inicial (duplas e equipes de engenharia onde publicações são humanas/seletivas). Projetos distintos continuam avançando em paralelo e tarefas pesadas (notificações, indexação) ocorrem fora da transação.
+- O diretório local deste repositório reside sob `OneDrive\Documents\MCPMemory`, o que pode causar contenção de locks em `.git/`, `.venv/` e arquivos SQLite temporários no Windows. Recomenda-se mover o clone de trabalho diário para fora do OneDrive ou pausar a sincronização dessa pasta.
 
-## 10. Risco operacional de workspace dentro do OneDrive
+## 10. Compatibilidade de versões Python (3.12, 3.13 e 3.14)
 
-- **Observação ambiental:** o diretório atual do repositório reside sob `OneDrive\Documents\MCPMemory`. A sincronização em nuvem do OneDrive sobre `.git/`, `.venv/` e arquivos SQLite temporários pode causar contenção de locks de arquivo no Windows e tráfego desnecessário.
-- **Recomendação:** considerar mover o clone de desenvolvimento para um diretório local fora do OneDrive (ex.: `C:\dev\MCPMemory`) ou pausar a sincronização dessa pasta para evitar falhas intermitentes de arquivo em uso.
-
-## 11. Compatibilidade de versões Python (3.12, 3.13 e 3.14)
-
-- **Observação ambiental:** o ambiente local possui Python 3.14 instalado no sistema, o `uv` resolveu o ambiente virtual com CPython 3.12.13, e a imagem Docker usa `python:3.13-slim`.
-- **Mitigação:** o `pyproject.toml` declara `requires-python = ">=3.12"`, e a CI executa a suíte de testes em matriz abrangendo Python `3.12` e `3.14` para detectar quebras de compatibilidade antecipadamente.
+- O `pyproject.toml` exige `>=3.12`. O ambiente local usa CPython 3.12.13, a imagem Docker usa `python:3.13-slim` e a CI valida a matriz `["3.12", "3.14"]`.
