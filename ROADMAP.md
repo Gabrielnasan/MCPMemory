@@ -17,7 +17,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
 | F03 | Cliente SQLite, CLI base e sincronização incremental | P0 | F02 | T01 (E2E), T05, T06, T10 | Concluído | `feat/client-sync` ([PR #7](https://github.com/Gabrielnasan/MCPMemory/pull/7)) |
 | F04 | Versionamento, revisões, remoções e conflitos | P1 | F03 | T04, T03 (variações), T15 (parcial) | Concluído | `feat/conflict-resolution` ([PR #8](https://github.com/Gabrielnasan/MCPMemory/pull/8)) |
 | F05 | Proteção contra contexto atrasado, sessões e modo offline | P1 | F03 | T06, T08, T09, T16 | Concluído | `feat/stale-context-guard` ([PR #9](https://github.com/Gabrielnasan/MCPMemory/pull/9)) |
-| F06 | Servidor MCP local (`stdio`) e subcomandos unificados | P1 | F05 (integra F08/F09) | Contratos MCP, T07, T08, T17 (MCP) | Em revisão | `feat/mcp-server` |
+| F06 | Servidor MCP local (`stdio`) e subcomandos unificados | P1 | F05 (integra F08/F09) | Contratos MCP, T07, T08, T17 (MCP) | Em revisão | `feat/mcp-server` ([PR #10](https://github.com/Gabrielnasan/MCPMemory/pull/10)) |
 | F07 | Skills nativas, Hooks e instalador (Claude Code e Codex) | P1 | F06 | T07, T16, testes de integração por agente, invariante `off` | Pendente | `feat/agent-integrations` |
 | F08 | Busca textual padrão (PostgreSQL + SQLite FTS5) | P1 | F04 | T14, T15 | Pendente | `feat/text-search` |
 | F09 | Grafo explícito de conhecimento e análise de impacto | P1 | F04 | T17, T18, T19 | Pendente | `feat/knowledge-graph` |
@@ -133,7 +133,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Conteúdo de memórias é encapsulado como dado não confiável contra *prompt injection*.
 - **Testes necessários:** Testes de contrato MCP (`stdio` JSON-RPC real), fronteira de confiança, **T07**, **T08** e parte MCP de **T17**.
 - **Status de implementação:** Em revisão.
-- **Branch / PR:** `feat/mcp-server` (PR aberto após validação).
+- **Branch / PR:** `feat/mcp-server` / [PR #10](https://github.com/Gabrielnasan/MCPMemory/pull/10).
 
 ### F07 — Skills nativas, Hooks e instalador assistido (Claude Code e Codex)
 
