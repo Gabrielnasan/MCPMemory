@@ -15,8 +15,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
 | F01 | Identidade, projetos, papéis e RLS | P0 | F00 | Authz, RLS com `mem_app` (`NOBYPASSRLS`), `login` seguro e `projects` | Concluído | `feat/identity-projects` ([PR #5](https://github.com/Gabrielnasan/MCPMemory/pull/5)) |
 | F02 | Log de operações aditivas e paginação | P0 | F01 | T01 (servidor), T02, T03 | Concluído | `feat/operation-log` ([PR #6](https://github.com/Gabrielnasan/MCPMemory/pull/6)) |
 | F03 | Cliente SQLite, CLI base e sincronização incremental | P0 | F02 | T01 (E2E), T05, T06, T10 | Concluído | `feat/client-sync` ([PR #7](https://github.com/Gabrielnasan/MCPMemory/pull/7)) |
-| F04 | Versionamento, revisões, remoções e conflitos | P1 | F03 | T04, T03 (variações), T15 (parcial) | Em revisão | `feat/conflict-resolution` ([PR #8](https://github.com/Gabrielnasan/MCPMemory/pull/8)) |
-| F05 | Proteção contra contexto atrasado, sessões e modo offline | P1 | F03 | T06, T08, T09, T16 | Pendente | `feat/stale-context-guard` |
+| F04 | Versionamento, revisões, remoções e conflitos | P1 | F03 | T04, T03 (variações), T15 (parcial) | Concluído | `feat/conflict-resolution` ([PR #8](https://github.com/Gabrielnasan/MCPMemory/pull/8)) |
+| F05 | Proteção contra contexto atrasado, sessões e modo offline | P1 | F03 | T06, T08, T09, T16 | Em revisão | `feat/stale-context-guard` |
 | F06 | Servidor MCP local (`stdio`) e subcomandos unificados | P1 | F05 (integra F08/F09) | Contratos MCP, T07, T08, T17 (MCP) | Pendente | `feat/mcp-server` |
 | F07 | Skills nativas, Hooks e instalador (Claude Code e Codex) | P1 | F06 | T07, T16, testes de integração por agente, invariante `off` | Pendente | `feat/agent-integrations` |
 | F08 | Busca textual padrão (PostgreSQL + SQLite FTS5) | P1 | F04 | T14, T15 | Pendente | `feat/text-search` |
@@ -105,7 +105,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Remoção expurga texto antigo mantendo marcador mínimo na mesma posição do log.
   - Dois relatos distintos sobre o mesmo componente são preservados sem fusão automática.
 - **Testes necessários:** **T04** (com barreira em PostgreSQL), variações de **T03** e verificação parcial de **T15**.
-- **Status de implementação:** Em revisão.
+- **Status de implementação:** Concluído (merged via Squash and Merge em `e53b0da`).
 - **Branch / PR:** `feat/conflict-resolution` / [PR #8](https://github.com/Gabrielnasan/MCPMemory/pull/8).
 
 ### F05 — Proteção contra contexto atrasado, sessões, `handoff` e `off`
@@ -119,8 +119,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - `mem off` falha/recusa desativar a checagem obrigatória em projetos compartilhados.
   - Commit Git ausente ou divergente é sinalizado explicitamente sem executar checkout/merge/pull/push.
 - **Testes necessários:** **T06**, **T08**, **T09**, **T16** e testes explícitos garantindo que `mem off` nunca contorna proteção em projeto compartilhado.
-- **Status de implementação:** Pendente.
-- **Branch / PR:** `feat/stale-context-guard` (ainda não criada).
+- **Status de implementação:** Em revisão.
+- **Branch / PR:** `feat/stale-context-guard` (PR aberto após validação).
 
 ### F06 — Servidor MCP local (`stdio`)
 

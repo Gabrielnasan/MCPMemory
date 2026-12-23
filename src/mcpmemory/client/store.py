@@ -27,9 +27,9 @@ SESSION_ID_ENV = "MEM_SESSION_ID"
 LOCAL_SERVER_KEY = "local://"
 LOCAL_ACCOUNT_USERNAME = "local"
 DEFAULT_SESSION_ID = "tty-default"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
-_SCHEMA_V2_SQL = """
+_SCHEMA_V3_SQL = """
 CREATE TABLE IF NOT EXISTS directory_bindings (
     workspace_root TEXT PRIMARY KEY,
     mode TEXT NOT NULL CHECK (mode IN ('local', 'remote')),
@@ -166,7 +166,60 @@ CREATE TABLE IF NOT EXISTS session_reviews (
     confirmed_at TEXT NOT NULL,
     PRIMARY KEY (session_id, server_key, account_username, project_id, generation)
 );
+
+CREATE TABLE IF NOT EXISTS client_metadata (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_state (
+    session_id TEXT NOT NULL,
+    server_key TEXT NOT NULL,
+    account_username TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (generation >= 1),
+    device_id TEXT NOT NULL,
+    workspace_root TEXT NOT NULL,
+    offline_override_enabled INTEGER NOT NULL DEFAULT 0 CHECK (offline_override_enabled IN (0, 1)),
+    offline_base_rev INTEGER,
+    offline_reason TEXT,
+    offline_needs_reconciliation INTEGER NOT NULL DEFAULT 0
+        CHECK (offline_needs_reconciliation IN (0, 1)),
+    optional_capture_paused INTEGER NOT NULL DEFAULT 0 CHECK (optional_capture_paused IN (0, 1)),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (session_id, server_key, account_username, project_id, generation)
+);
 """
+
+_MIGRATE_V2_TO_V3_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS client_metadata (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS session_state (
+        session_id TEXT NOT NULL,
+        server_key TEXT NOT NULL,
+        account_username TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK (generation >= 1),
+        device_id TEXT NOT NULL,
+        workspace_root TEXT NOT NULL,
+        offline_override_enabled INTEGER NOT NULL DEFAULT 0
+            CHECK (offline_override_enabled IN (0, 1)),
+        offline_base_rev INTEGER,
+        offline_reason TEXT,
+        offline_needs_reconciliation INTEGER NOT NULL DEFAULT 0
+            CHECK (offline_needs_reconciliation IN (0, 1)),
+        optional_capture_paused INTEGER NOT NULL DEFAULT 0
+            CHECK (optional_capture_paused IN (0, 1)),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (session_id, server_key, account_username, project_id, generation)
+    )
+    """,
+)
 
 _MIGRATE_V1_TO_V2_STATEMENTS: tuple[str, ...] = (
     "ALTER TABLE private_notes ADD COLUMN exclusive_key TEXT",
@@ -269,6 +322,25 @@ class SyncCursorRecord:
     generation: int
     applied_rev: int
     last_known_head: int
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class SessionStateRecord:
+    """Per-session device binding, offline exception state and optional capture flag."""
+
+    session_id: str
+    server_key: str
+    account_username: str
+    project_id: UUID
+    generation: int
+    device_id: str
+    workspace_root: str
+    offline_override_enabled: bool
+    offline_base_rev: int | None
+    offline_reason: str | None
+    offline_needs_reconciliation: bool
+    optional_capture_paused: bool
     updated_at: str
 
 
@@ -663,13 +735,17 @@ class LocalMemoryStore:
             )
         with self._transaction() as conn:
             if current_version == 0:
-                for statement in _SCHEMA_V2_SQL.split(";"):
+                for statement in _SCHEMA_V3_SQL.split(";"):
                     sql = statement.strip()
                     if sql:
                         conn.execute(sql)
-            elif current_version == 1:
-                for statement in _MIGRATE_V1_TO_V2_STATEMENTS:
-                    conn.execute(statement.strip())
+            else:
+                if current_version == 1:
+                    for statement in _MIGRATE_V1_TO_V2_STATEMENTS:
+                        conn.execute(statement.strip())
+                if current_version <= 2:
+                    for statement in _MIGRATE_V2_TO_V3_STATEMENTS:
+                        conn.execute(statement.strip())
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def save_binding(
@@ -1744,3 +1820,220 @@ class LocalMemoryStore:
                     now,
                 ),
             )
+
+    def get_or_create_device_id(self) -> str:
+        """Return a stable UUID identifying this local client installation/database."""
+        row = self._conn.execute(
+            "SELECT value FROM client_metadata WHERE key = 'device_id'",
+        ).fetchone()
+        if row is not None:
+            return str(row["value"])
+        new_id = str(uuid4())
+        with self._transaction() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO client_metadata (key, value) VALUES ('device_id', ?)",
+                (new_id,),
+            )
+        check = self._conn.execute(
+            "SELECT value FROM client_metadata WHERE key = 'device_id'",
+        ).fetchone()
+        return str(check["value"]) if check is not None else new_id
+
+    @staticmethod
+    def _session_state_from_row(row: sqlite3.Row) -> SessionStateRecord:
+        return SessionStateRecord(
+            session_id=str(row["session_id"]),
+            server_key=str(row["server_key"]),
+            account_username=str(row["account_username"]),
+            project_id=UUID(str(row["project_id"])),
+            generation=int(row["generation"]),
+            device_id=str(row["device_id"]),
+            workspace_root=str(row["workspace_root"]),
+            offline_override_enabled=bool(row["offline_override_enabled"]),
+            offline_base_rev=int(row["offline_base_rev"])
+            if row["offline_base_rev"] is not None
+            else None,
+            offline_reason=str(row["offline_reason"])
+            if row["offline_reason"] is not None
+            else None,
+            offline_needs_reconciliation=bool(row["offline_needs_reconciliation"]),
+            optional_capture_paused=bool(row["optional_capture_paused"]),
+            updated_at=str(row["updated_at"]),
+        )
+
+    def get_session_state(
+        self,
+        binding: DirectoryBinding,
+        session_id: str,
+    ) -> SessionStateRecord:
+        """Return (initializing if absent) per-session state scoped by account and project."""
+        row = self._conn.execute(
+            """
+            SELECT * FROM session_state
+            WHERE session_id = ? AND server_key = ? AND account_username = ?
+                AND project_id = ? AND generation = ?
+            """,
+            (
+                session_id,
+                binding.server_key,
+                binding.account_username,
+                str(binding.project_id),
+                binding.generation,
+            ),
+        ).fetchone()
+        if row is not None:
+            return self._session_state_from_row(row)
+
+        device_id = self.get_or_create_device_id()
+        now = _utc_now_iso()
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO session_state (
+                    session_id, server_key, account_username, project_id, generation,
+                    device_id, workspace_root, offline_override_enabled, offline_base_rev,
+                    offline_reason, offline_needs_reconciliation, optional_capture_paused,
+                    updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, 0, 0, ?)
+                """,
+                (
+                    session_id,
+                    binding.server_key,
+                    binding.account_username,
+                    str(binding.project_id),
+                    binding.generation,
+                    device_id,
+                    binding.workspace_root,
+                    now,
+                ),
+            )
+        row = self._conn.execute(
+            """
+            SELECT * FROM session_state
+            WHERE session_id = ? AND server_key = ? AND account_username = ?
+                AND project_id = ? AND generation = ?
+            """,
+            (
+                session_id,
+                binding.server_key,
+                binding.account_username,
+                str(binding.project_id),
+                binding.generation,
+            ),
+        ).fetchone()
+        if row is None:
+            raise ConflictError(
+                "session_state_error",
+                "Falha ao inicializar estado local da sessão.",
+            )
+        return self._session_state_from_row(row)
+
+    def set_offline_exception(
+        self,
+        binding: DirectoryBinding,
+        session_id: str,
+        *,
+        enabled: bool,
+        base_rev: int | None = None,
+        reason: str | None = None,
+        needs_reconciliation: bool | None = None,
+    ) -> SessionStateRecord:
+        """Enable or disable explicit per-session offline work."""
+        current = self.get_session_state(binding, session_id)
+        resolved_base = base_rev if base_rev is not None else current.offline_base_rev
+        resolved_reason = reason if reason is not None else current.offline_reason
+        if needs_reconciliation is not None:
+            resolved_reconcile = needs_reconciliation
+        elif enabled:
+            resolved_reconcile = True
+        else:
+            resolved_reconcile = current.offline_needs_reconciliation
+
+        now = _utc_now_iso()
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                UPDATE session_state
+                SET offline_override_enabled = ?,
+                    offline_base_rev = ?,
+                    offline_reason = ?,
+                    offline_needs_reconciliation = ?,
+                    updated_at = ?
+                WHERE session_id = ? AND server_key = ? AND account_username = ?
+                    AND project_id = ? AND generation = ?
+                """,
+                (
+                    1 if enabled else 0,
+                    resolved_base,
+                    resolved_reason,
+                    1 if resolved_reconcile else 0,
+                    now,
+                    session_id,
+                    binding.server_key,
+                    binding.account_username,
+                    str(binding.project_id),
+                    binding.generation,
+                ),
+            )
+        return self.get_session_state(binding, session_id)
+
+    def clear_offline_reconciliation(
+        self,
+        binding: DirectoryBinding,
+        session_id: str,
+    ) -> SessionStateRecord:
+        """Clear offline exception and reconciliation gate after aligned sync + review."""
+        self.get_session_state(binding, session_id)
+        now = _utc_now_iso()
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                UPDATE session_state
+                SET offline_override_enabled = 0,
+                    offline_base_rev = NULL,
+                    offline_reason = NULL,
+                    offline_needs_reconciliation = 0,
+                    updated_at = ?
+                WHERE session_id = ? AND server_key = ? AND account_username = ?
+                    AND project_id = ? AND generation = ?
+                """,
+                (
+                    now,
+                    session_id,
+                    binding.server_key,
+                    binding.account_username,
+                    str(binding.project_id),
+                    binding.generation,
+                ),
+            )
+        return self.get_session_state(binding, session_id)
+
+    def set_optional_capture_paused(
+        self,
+        binding: DirectoryBinding,
+        session_id: str,
+        *,
+        paused: bool,
+    ) -> SessionStateRecord:
+        """Toggle optional local capture/summaries without affecting mandatory sync guards."""
+        self.get_session_state(binding, session_id)
+        now = _utc_now_iso()
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                UPDATE session_state
+                SET optional_capture_paused = ?, updated_at = ?
+                WHERE session_id = ? AND server_key = ? AND account_username = ?
+                    AND project_id = ? AND generation = ?
+                """,
+                (
+                    1 if paused else 0,
+                    now,
+                    session_id,
+                    binding.server_key,
+                    binding.account_username,
+                    str(binding.project_id),
+                    binding.generation,
+                ),
+            )
+        return self.get_session_state(binding, session_id)

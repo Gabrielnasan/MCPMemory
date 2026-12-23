@@ -11,6 +11,7 @@ from uuid import UUID
 import httpx
 
 from mcpmemory import __version__
+from mcpmemory.adapters.git_reader import inspect_git_workspace
 from mcpmemory.client.api_client import MemoryApiClient
 from mcpmemory.client.credentials import (
     StoredCredentials,
@@ -18,11 +19,18 @@ from mcpmemory.client.credentials import (
     save_credentials,
     validate_server_url,
 )
+from mcpmemory.client.guard import (
+    check_write_access,
+    configure_offline_exception,
+    configure_optional_capture,
+    generate_handoff_draft,
+)
 from mcpmemory.client.store import (
     BindingMode,
     LocalMemoryStore,
     PrivateNoteRecord,
     SharedEventRecord,
+    resolve_session_id,
 )
 from mcpmemory.client.sync_service import (
     DeletePreview,
@@ -231,11 +239,69 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_save_arguments(save_parser, default_type=MemoryType.NOTE.value)
 
+    check_parser = subparsers.add_parser(
+        "check",
+        help="Valida se a sessão está atualizada antes de editar (exit != 0 bloqueia).",
+    )
+    check_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    check_parser.add_argument("--session-id", default=None)
+    check_parser.add_argument(
+        "--client-mode",
+        choices=["strict", "advisory"],
+        default="strict",
+    )
+    check_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    offline_parser = subparsers.add_parser(
+        "offline",
+        help="Gerencia exceção offline explícita por sessão (exige reconciliação na reconexão).",
+    )
+    offline_subs = offline_parser.add_subparsers(dest="offline_action", metavar="<action>")
+    offline_enable = offline_subs.add_parser("enable", help="Habilita exceção offline na sessão.")
+    offline_enable.add_argument("--reason", default=None)
+    offline_enable.add_argument("--dir", dest="workspace_dir", default=None)
+    offline_enable.add_argument("--session-id", default=None)
+    offline_enable.add_argument("--json", action="store_true", dest="as_json")
+    offline_disable = offline_subs.add_parser("disable", help="Desabilita exceção offline.")
+    offline_disable.add_argument("--reason", default=None)
+    offline_disable.add_argument("--dir", dest="workspace_dir", default=None)
+    offline_disable.add_argument("--session-id", default=None)
+    offline_disable.add_argument("--json", action="store_true", dest="as_json")
+    offline_status = offline_subs.add_parser("status", help="Mostra estado offline da sessão.")
+    offline_status.add_argument("--dir", dest="workspace_dir", default=None)
+    offline_status.add_argument("--session-id", default=None)
+    offline_status.add_argument("--json", action="store_true", dest="as_json")
+
+    off_parser = subparsers.add_parser(
+        "off",
+        help="Pausa apenas captura/resumos locais opcionais (nunca desativa proteção obrigatória).",
+    )
+    off_parser.add_argument("--resume", action="store_true")
+    off_parser.add_argument(
+        "--disable-protection",
+        action="store_true",
+        help="Tentativa explícita de desligar proteção obrigatória (sempre recusada em equipe).",
+    )
+    off_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    off_parser.add_argument("--session-id", default=None)
+    off_parser.add_argument("--json", action="store_true", dest="as_json")
+
     handoff_parser = subparsers.add_parser(
         "handoff",
-        help="Salva rascunho privado de continuidade (tipo handoff) localmente.",
+        help="Gera rascunho privado de continuidade com contexto Git somente leitura.",
     )
-    _add_save_arguments(handoff_parser, default_type=MemoryType.HANDOFF.value)
+    handoff_parser.add_argument("--title", default=None)
+    handoff_parser.add_argument("--body", default=None)
+    handoff_parser.add_argument("--task", default=None)
+    handoff_parser.add_argument("--component", action="append", dest="components", default=[])
+    handoff_parser.add_argument("--changes", default=None)
+    handoff_parser.add_argument("--tests", default=None)
+    handoff_parser.add_argument("--pending", default=None)
+    handoff_parser.add_argument("--branch", default=None)
+    handoff_parser.add_argument("--commit", default=None)
+    handoff_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    handoff_parser.add_argument("--session-id", default=None)
+    handoff_parser.add_argument("--json", action="store_true", dest="as_json")
 
     private_parser = subparsers.add_parser(
         "private",
@@ -674,6 +740,8 @@ def _cmd_status(args: argparse.Namespace, client_factory: ClientFactory) -> int:
                 directory=directory,
                 session_id=args.session_id,
             )
+            session_state = store.get_session_state(snap.binding, snap.session_id)
+            git_snap = inspect_git_workspace(Path(snap.binding.workspace_root))
         finally:
             if api_client is not None:
                 api_client.close()
@@ -690,6 +758,7 @@ def _cmd_status(args: argparse.Namespace, client_factory: ClientFactory) -> int:
                     "project_slug": snap.binding.project_slug,
                     "generation": snap.binding.generation,
                     "session_id": snap.session_id,
+                    "device_id": session_state.device_id,
                     "applied_rev": snap.applied_rev,
                     "reviewed_rev": snap.reviewed_rev,
                     "last_known_head": snap.last_known_head,
@@ -701,6 +770,16 @@ def _cmd_status(args: argparse.Namespace, client_factory: ClientFactory) -> int:
                     "pending_approved_count": snap.pending_approved_count,
                     "pending_sync_count": snap.pending_sync_count,
                     "quarantined_count": snap.quarantined_count,
+                    "optional_capture_paused": session_state.optional_capture_paused,
+                    "offline_exception_active": session_state.offline_override_enabled,
+                    "offline_needs_reconciliation": session_state.offline_needs_reconciliation,
+                    "git": {
+                        "available": git_snap.available,
+                        "branch": git_snap.branch,
+                        "head_commit": git_snap.head_commit,
+                        "has_uncommitted_changes": git_snap.has_uncommitted_changes,
+                        "warning": git_snap.warning,
+                    },
                     "offline_error": snap.offline_error,
                     "edit_ready": snap.edit_ready,
                     "status_label": snap.status_label,
@@ -715,7 +794,7 @@ def _cmd_status(args: argparse.Namespace, client_factory: ClientFactory) -> int:
     print(f"Modo: {snap.binding.mode.value} | Estado: {snap.status_label}")
     print(
         f"Revisões: head={head_display} applied={snap.applied_rev} "
-        f"reviewed={reviewed_display} (sessão={snap.session_id})"
+        f"reviewed={reviewed_display} (sessão={snap.session_id}, device={session_state.device_id})"
     )
     print(
         f"Itens: privados={snap.private_notes_count} "
@@ -723,6 +802,19 @@ def _cmd_status(args: argparse.Namespace, client_factory: ClientFactory) -> int:
         f"aguardando_sync={snap.pending_sync_count} "
         f"quarentena={snap.quarantined_count}"
     )
+    if session_state.optional_capture_paused:
+        print("Captura opcional: pausada (proteção obrigatória de equipe permanece ativa).")
+    if session_state.offline_override_enabled or session_state.offline_needs_reconciliation:
+        print(
+            f"Offline: override={session_state.offline_override_enabled} "
+            f"reconciliação_pendente={session_state.offline_needs_reconciliation}"
+        )
+    if git_snap.available:
+        commit_short = git_snap.head_commit[:12] if git_snap.head_commit else "sem commit"
+        print(
+            f"Git: branch={git_snap.branch or 'n/a'} commit={commit_short} "
+            f"dirty={git_snap.has_uncommitted_changes}"
+        )
     if snap.offline_error:
         print(f"Aviso: {snap.offline_error}")
     return 0
@@ -1139,6 +1231,202 @@ def _cmd_sync(args: argparse.Namespace, client_factory: ClientFactory) -> int:
     return 0
 
 
+def _cmd_check(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    directory = _parse_dir(args.workspace_dir)
+    client_supports_hooks = args.client_mode == "strict"
+    with LocalMemoryStore() as store:
+        binding = store.resolve_binding(directory)
+        api_client: MemoryApiClient | None = None
+        if binding.mode is BindingMode.REMOTE:
+            try:
+                creds = load_credentials()
+                api_client = client_factory(creds.server_url, creds.token, creds.ca_cert)
+            except DomainError:
+                api_client = None
+        try:
+            result = check_write_access(
+                store,
+                api_client,
+                directory=directory,
+                session_id=args.session_id,
+                client_supports_hooks=client_supports_hooks,
+            )
+        finally:
+            if api_client is not None:
+                api_client.close()
+
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "allowed": result.allowed,
+                    "code": result.code,
+                    "protection_level": result.protection_level,
+                    "mode": result.mode,
+                    "session_id": result.session_id,
+                    "device_id": result.device_id,
+                    "workspace_root": result.workspace_root,
+                    "project_slug": result.project_slug,
+                    "project_id": str(result.project_id),
+                    "generation": result.generation,
+                    "applied_rev": result.applied_rev,
+                    "reviewed_rev": result.reviewed_rev,
+                    "server_head": result.server_head,
+                    "quarantined_count": result.quarantined_count,
+                    "offline_exception_active": result.offline_exception_active,
+                    "offline_needs_reconciliation": result.offline_needs_reconciliation,
+                    "optional_capture_paused": result.optional_capture_paused,
+                    "git": {
+                        "available": result.git_snapshot.available,
+                        "repo_root": result.git_snapshot.repo_root,
+                        "branch": result.git_snapshot.branch,
+                        "head_commit": result.git_snapshot.head_commit,
+                        "has_uncommitted_changes": result.git_snapshot.has_uncommitted_changes,
+                        "changed_files": list(result.git_snapshot.changed_files),
+                        "warning": result.git_snapshot.warning,
+                    },
+                    "commit_warnings": [
+                        {
+                            "commit_sha": item.commit_sha,
+                            "status": item.status,
+                            "warning": item.warning,
+                        }
+                        for item in result.commit_warnings
+                    ],
+                    "pending_updates": list(result.pending_updates_summary),
+                    "message": result.message,
+                }
+            )
+        )
+        return 0 if result.allowed else 1
+
+    status_word = "LIBERADO" if result.allowed else "BLOQUEADO"
+    head_display = str(result.server_head) if result.server_head is not None else "n/a"
+    reviewed_display = str(result.reviewed_rev) if result.reviewed_rev is not None else "nenhuma"
+    print(f"Check: {status_word} ({result.code}) | proteção={result.protection_level}")
+    print(
+        f"Projeto: {result.project_slug} | head={head_display} "
+        f"applied={result.applied_rev} reviewed={reviewed_display} "
+        f"(sessão={result.session_id})"
+    )
+    print(result.message)
+    if result.pending_updates_summary:
+        print("Pendências de revisão:")
+        for line in result.pending_updates_summary:
+            print(f"  - {line}")
+    for warn in result.commit_warnings:
+        if warn.warning:
+            print(f"Aviso Git: {warn.warning}")
+    if result.git_snapshot.warning:
+        print(f"Aviso Git: {result.git_snapshot.warning}")
+    return 0 if result.allowed else 1
+
+
+def _cmd_offline(args: argparse.Namespace) -> int:
+    action = args.offline_action or "status"
+    directory = _parse_dir(getattr(args, "workspace_dir", None))
+    as_json = bool(getattr(args, "as_json", False))
+    session_id = getattr(args, "session_id", None)
+    with LocalMemoryStore() as store:
+        if action == "status":
+            binding = store.resolve_binding(directory)
+            resolved_session = resolve_session_id(session_id)
+            state = store.get_session_state(binding, resolved_session)
+        elif action == "enable":
+            state = configure_offline_exception(
+                store,
+                enable=True,
+                reason=args.reason,
+                directory=directory,
+                session_id=session_id,
+            )
+        elif action == "disable":
+            state = configure_offline_exception(
+                store,
+                enable=False,
+                reason=args.reason,
+                directory=directory,
+                session_id=session_id,
+            )
+        else:
+            raise DomainError("unknown_action", f"Ação offline desconhecida: {action}")
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "session_id": state.session_id,
+                    "device_id": state.device_id,
+                    "offline_override_enabled": state.offline_override_enabled,
+                    "offline_base_rev": state.offline_base_rev,
+                    "offline_reason": state.offline_reason,
+                    "offline_needs_reconciliation": state.offline_needs_reconciliation,
+                }
+            )
+        )
+        return 0
+    print(
+        f"Exceção offline (sessão={state.session_id}): "
+        f"ativa={state.offline_override_enabled} "
+        f"base_rev={state.offline_base_rev} "
+        f"reconciliação_pendente={state.offline_needs_reconciliation}"
+    )
+    return 0
+
+
+def _cmd_off(args: argparse.Namespace) -> int:
+    directory = _parse_dir(args.workspace_dir)
+    with LocalMemoryStore() as store:
+        result = configure_optional_capture(
+            store,
+            pause=not bool(args.resume),
+            attempt_disable_protection=bool(args.disable_protection),
+            directory=directory,
+            session_id=args.session_id,
+        )
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "session_id": result.session_state.session_id,
+                    "mode": result.mode,
+                    "optional_capture_paused": result.session_state.optional_capture_paused,
+                    "mandatory_sync_protection_active": result.mandatory_sync_protection_active,
+                    "message": result.message,
+                }
+            )
+        )
+        return 0
+    print(result.message)
+    return 0
+
+
+def _cmd_handoff(args: argparse.Namespace) -> int:
+    with LocalMemoryStore() as store:
+        note = generate_handoff_draft(
+            store,
+            title=args.title,
+            body=args.body,
+            task=args.task,
+            components=tuple(args.components or ()),
+            changes=args.changes,
+            tests=args.tests,
+            pending=args.pending,
+            branch=args.branch,
+            commit=args.commit,
+            directory=_parse_dir(args.workspace_dir),
+            session_id=args.session_id,
+        )
+    if args.as_json:
+        print(json.dumps(_note_to_dict(note)))
+        return 0
+    print(
+        f"Rascunho privado de handoff salvo: {note.note_id} "
+        f"base_rev={note.base_rev} título='{note.payload.title}'"
+    )
+    return 0
+
+
 def _cmd_history(args: argparse.Namespace) -> int:
     directory = _parse_dir(args.workspace_dir)
     with LocalMemoryStore() as store:
@@ -1183,10 +1471,16 @@ def main(
             return _cmd_projects(args, resolved_factory)
         if args.command == "status":
             return _cmd_status(args, resolved_factory)
+        if args.command == "check":
+            return _cmd_check(args, resolved_factory)
+        if args.command == "offline":
+            return _cmd_offline(args)
+        if args.command == "off":
+            return _cmd_off(args)
         if args.command == "save":
             return _cmd_save(args, default_type=MemoryType.NOTE.value)
         if args.command == "handoff":
-            return _cmd_save(args, default_type=MemoryType.HANDOFF.value)
+            return _cmd_handoff(args)
         if args.command == "private":
             return _cmd_private(args)
         if args.command == "share":
