@@ -193,6 +193,20 @@ def test_mcp_trust_boundary_local_drafts_search_and_off_invariant(tmp_path: Path
     assert not is_err
     assert handoff["payload"]["type"] == "handoff"  # type: ignore[index]
 
+    # list_updates, get_history and get_diff (draft) work safely and wrap untrusted data
+    is_err, updates = _call(server, "list_updates")
+    assert not is_err
+    assert updates["trust_boundary"] == TRUST_BOUNDARY_TAG
+    is_err, history = _call(server, "get_history", {"limit": 5})
+    assert not is_err
+    assert history["trust_boundary"] == TRUST_BOUNDARY_TAG
+    is_err, diff_res = _call(server, "get_diff", {"note_id": note_id})
+    assert not is_err
+    assert diff_res["trust_boundary"] == TRUST_BOUNDARY_TAG
+    is_err, diff_err = _call(server, "get_diff", {})
+    assert is_err
+    assert diff_err["error"]["code"] == "missing_diff_target"  # type: ignore[index]
+
     # toggle_optional_capture pauses safely
     is_err, toggled = _call(server, "toggle_optional_capture", {"paused": True})
     assert not is_err
