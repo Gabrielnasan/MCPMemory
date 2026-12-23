@@ -1223,6 +1223,19 @@ def confirm_review(
             edit_ready=False,
             reason=f"Papel '{server_role.value}' não possui permissão de escrita.",
         )
+    quarantined_count = len(store.list_outbox(binding, states=[OutboxState.QUARANTINED]))
+    if quarantined_count > 0:
+        return ReviewConfirmationResult(
+            session_id=resolved_session,
+            reviewed_rev=confirmed_rev,
+            applied_rev=cursor.applied_rev,
+            server_head=server_head,
+            edit_ready=False,
+            reason=(
+                f"Há {quarantined_count} operação(ões) em quarentena. "
+                "Resolva com `mem diff` / `mem resolve` antes de liberar edição."
+            ),
+        )
     if server_head > confirmed_rev:
         return ReviewConfirmationResult(
             session_id=resolved_session,
@@ -1235,6 +1248,7 @@ def confirm_review(
                 f"Confirmar {confirmed_rev} não libera edição."
             ),
         )
+    store.clear_offline_reconciliation(binding, resolved_session)
     return ReviewConfirmationResult(
         session_id=resolved_session,
         reviewed_rev=confirmed_rev,

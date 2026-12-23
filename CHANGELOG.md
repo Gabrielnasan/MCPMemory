@@ -8,7 +8,12 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ### Adicionado
 
-- **F04 (`feat/conflict-resolution`):**
+- **F05 (`feat/stale-context-guard`):**
+  - Adaptador Git estritamente somente leitura (`src/mcpmemory/adapters/git_reader.py`) validando SHAs contra injeção de flags e detectando commits integrados, divergentes ou ausentes localmente (`T16`).
+  - Migração automática do SQLite local de `v2` para `v3` (`client_metadata` com `device_id` estável e `session_state` por sessão/conta/projeto/geração).
+  - Guarda contra contexto atrasado (`src/mcpmemory/client/guard.py`) e subcomandos CLI `mem check` (exit ≠ 0 quando bloqueado, suporte a `--client-mode advisory` exibindo “somente aviso”), `mem offline <enable|disable|status>` (exceção offline explícita com reconciliação obrigatória na reconexão — `T09`), `mem off` (pausa apenas captura/resumos locais opcionais e recusa `--disable-protection` em projetos compartilhados) e `mem handoff` enriquecido com contexto Git somente leitura.
+  - Testes unitários e de integração em PostgreSQL 17 cobrindo **T06**, **T08**, **T09**, **T16** e a invariante de `mem off`.
+- **F04 (`feat/conflict-resolution`, PR #8):**
   - Domínio estendido com `OperationKind.UPDATE` e `OperationKind.DELETE`, `exclusive_key` normalizada, `source_refs` de proveniência e projeção `MemoryDetail`.
   - Migração Alembic `0004_versioning_and_tombstones` adicionando `exclusive_key`, `source_refs` e índice único parcial `uq_memories_active_exclusive_key`.
   - API e repositório PostgreSQL com revisões e remoções condicionais (`409 stale_base`, `409 version_conflict`, `409 key_conflict`, `409 item_deleted`, `403 forbidden_not_author`), tombstones com expurgo retroativo de todas as versões e endpoint `GET /v1/projects/{id}/memories/{memory_id}`.

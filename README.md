@@ -9,17 +9,17 @@ Memória colaborativa para agentes de IA, implementando a especificação em [sp
 
 ## Estado atual
 
-O projeto concluiu as fases **F00** ([PR #1](https://github.com/Gabrielnasan/MCPMemory/pull/1)), **F01** ([PR #5](https://github.com/Gabrielnasan/MCPMemory/pull/5)), **F02** ([PR #6](https://github.com/Gabrielnasan/MCPMemory/pull/6)) e **F03** ([PR #7](https://github.com/Gabrielnasan/MCPMemory/pull/7)), e encontra-se na fase **F04 — Versionamento, revisões, remoções e resolução de conflitos** (`feat/conflict-resolution`):
+O projeto concluiu as fases **F00** ([PR #1](https://github.com/Gabrielnasan/MCPMemory/pull/1)), **F01** ([PR #5](https://github.com/Gabrielnasan/MCPMemory/pull/5)), **F02** ([PR #6](https://github.com/Gabrielnasan/MCPMemory/pull/6)), **F03** ([PR #7](https://github.com/Gabrielnasan/MCPMemory/pull/7)) e **F04** ([PR #8](https://github.com/Gabrielnasan/MCPMemory/pull/8)), e encontra-se na fase **F05 — Proteção contra contexto atrasado, sessões, `handoff` e `off`** (`feat/stale-context-guard`):
 
 - Pacote base leve do cliente (`mcpmemory`) desacoplado do extra opcional de servidor (`mcpmemory[server]`).
 - Camada de domínio pura (`src/mcpmemory/domain/`) para identidade, papéis (`reader`, `collaborator`, `owner`), projetos, tokens pessoais (`mem_pat_...` com hash SHA-256), operações (`create`/`update`/`delete`), chaves exclusivas e `source_refs`.
 - Migrações Alembic `0001_least_privilege_baseline` até `0004_versioning_and_tombstones` com **Row-Level Security (RLS)**, índice único parcial para `exclusive_key` ativa e tombstones com expurgo retroativo.
 - API FastAPI com `/healthz`, `/readyz`, `/v1/me`, `/v1/projects`, `/v1/projects/{id}`, `/v1/projects/{id}/members`, `/v1/projects/{id}/status`, `/v1/projects/{id}/operations`, `/v1/projects/{id}/memories/{memory_id}` e `/v1/projects/{id}/events`.
-- Cliente local SQLite nativo (`mem`, esquema `v2` com migração automática) com modo individual offline (`init`, `save`, `handoff`, `private`, `status`, `history`, `help`), vínculo remoto (`login`, `connect`, `projects`), compartilhamento seletivo com alerta de credenciais (`share`), sincronização incremental (`pull`, `sync`), remoção condicional (`delete`), quarentena local e resolução de conflitos (`diff`, `resolve`).
+- Cliente local SQLite nativo (`mem`, esquema `v3` com migração automática) com modo individual offline (`init`, `save`, `handoff`, `private`, `status`, `history`, `help`), vínculo remoto (`login`, `connect`, `projects`), compartilhamento seletivo com alerta de credenciais (`share`), sincronização incremental (`pull`, `sync`), remoção condicional (`delete`), quarentena local e resolução de conflitos (`diff`, `resolve`), checagem estrita (`check`), política offline por sessão (`offline`), pausa de captura opcional (`off` sem contornar proteção) e leitura Git somente leitura.
 - Stack remota Docker Compose (`db`, `migrate`, `api`, `caddy` HTTPS e perfil `backup`) calibrada para orçamento agregado de `672m` (< 1 GB RAM), além de `compose.test.yaml` para testes com PostgreSQL descartável.
 - Pipeline de CI no GitHub Actions (lint, tipos, cliente standalone, testes em Python 3.12/3.14 com PostgreSQL 17, ciclo de migrações, auditoria, validação do Caddyfile, smoke HTTPS e backup).
 
-> **Aviso de proteção:** os hooks automáticos (`mem check`, `SessionStart`, `PreToolUse` — fases **F05–F07**) ainda não estão ativos neste repositório; portanto, **não há bloqueio automático contra contexto atrasado** durante esta etapa (conforme item 4 de [AGENTS.md](AGENTS.md)).
+> **Aviso de proteção:** `mem check` já valida o contexto via CLI, mas os hooks automáticos no chat (**F06–F07**: servidor MCP `stdio`, Skills e `PreToolUse` para Claude Code e Codex) ainda não estão instalados neste repositório (conforme item 4 de [AGENTS.md](AGENTS.md)).
 
 ### Uso rápido da CLI `mem`
 
