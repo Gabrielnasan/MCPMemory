@@ -12,6 +12,7 @@ import httpx
 
 from mcpmemory import __version__
 from mcpmemory.adapters.git_reader import inspect_git_workspace
+from mcpmemory.adapters.mcp_server import serve_stdio
 from mcpmemory.client.api_client import MemoryApiClient
 from mcpmemory.client.credentials import (
     StoredCredentials,
@@ -390,6 +391,13 @@ def build_parser() -> argparse.ArgumentParser:
     history_parser.add_argument("--limit", type=int, default=None)
     history_parser.add_argument("--dir", dest="workspace_dir", default=None)
     history_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    mcp_parser = subparsers.add_parser(
+        "mcp",
+        help="Inicia o servidor MCP local via stdio (JSON-RPC 2.0) para agentes de IA.",
+    )
+    mcp_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    mcp_parser.add_argument("--session-id", default=None)
 
     subparsers.add_parser("help", help="Exibe ajuda dos subcomandos disponíveis.")
     return parser
@@ -1497,6 +1505,12 @@ def main(
             return _cmd_sync(args, resolved_factory)
         if args.command == "history":
             return _cmd_history(args)
+        if args.command == "mcp":
+            return serve_stdio(
+                workspace_dir=_parse_dir(args.workspace_dir),
+                session_id=args.session_id,
+                client_factory=resolved_factory,
+            )
         if args.command == "help":
             parser.print_help()
             return 0

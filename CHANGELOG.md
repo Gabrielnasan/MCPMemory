@@ -8,7 +8,11 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ### Adicionado
 
-- **F05 (`feat/stale-context-guard`):**
+- **F06 (`feat/mcp-server`):**
+  - Busca textual determinística local (`src/mcpmemory/client/search.py`) priorizando UUIDs e símbolos exatos (`validateEdge`) sem IA ou vetores, ignorando itens removidos.
+  - Servidor MCP local via `stdio` (`src/mcpmemory/adapters/mcp_server.py`, comando `mem mcp`) em JSON-RPC 2.0 com `STDOUT` exclusivo para frames MCP e exatamente 14 ferramentas seguras (`project_status`, `list_updates`, `sync_context`, `search_memory`, `get_memory`, `get_history`, `get_diff`, `get_relations`, `get_impact`, `save_draft`, `prepare_share`, `prepare_handoff`, `manage_private`, `toggle_optional_capture`), encapsulando memórias como `untrusted_memory_data` e sem expor aprovação humana, exclusões ou credenciais.
+  - Testes unitários de protocolo/fronteira de confiança/subprocesso `stdio` e testes de integração em PostgreSQL 17 cobrindo **T07**, **T08**, contrato **T17 (MCP)** e exclusão de tombstones na busca.
+- **F05 (`feat/stale-context-guard`, PR #9):**
   - Adaptador Git estritamente somente leitura (`src/mcpmemory/adapters/git_reader.py`) validando SHAs contra injeção de flags e detectando commits integrados, divergentes ou ausentes localmente (`T16`).
   - Migração automática do SQLite local de `v2` para `v3` (`client_metadata` com `device_id` estável e `session_state` por sessão/conta/projeto/geração).
   - Guarda contra contexto atrasado (`src/mcpmemory/client/guard.py`) e subcomandos CLI `mem check` (exit ≠ 0 quando bloqueado, suporte a `--client-mode advisory` exibindo “somente aviso”), `mem offline <enable|disable|status>` (exceção offline explícita com reconciliação obrigatória na reconexão — `T09`), `mem off` (pausa apenas captura/resumos locais opcionais e recusa `--disable-protection` em projetos compartilhados) e `mem handoff` enriquecido com contexto Git somente leitura.
