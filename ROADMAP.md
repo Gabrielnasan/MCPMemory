@@ -16,7 +16,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
 | F02 | Log de operações aditivas e paginação | P0 | F01 | T01 (servidor), T02, T03 | Concluído | `feat/operation-log` ([PR #6](https://github.com/Gabrielnasan/MCPMemory/pull/6)) |
 | F03 | Cliente SQLite, CLI base e sincronização incremental | P0 | F02 | T01 (E2E), T05, T06, T10 | Concluído | `feat/client-sync` ([PR #7](https://github.com/Gabrielnasan/MCPMemory/pull/7)) |
 | F04 | Versionamento, revisões, remoções e conflitos | P1 | F03 | T04, T03 (variações), T15 (parcial) | Concluído | `feat/conflict-resolution` ([PR #8](https://github.com/Gabrielnasan/MCPMemory/pull/8)) |
-| F05 | Proteção contra contexto atrasado, sessões e modo offline | P1 | F03 | T06, T08, T09, T16 | Em revisão | `feat/stale-context-guard` |
+| F05 | Proteção contra contexto atrasado, sessões e modo offline | P1 | F03 | T06, T08, T09, T16 | Em revisão | `feat/stale-context-guard` ([PR #9](https://github.com/Gabrielnasan/MCPMemory/pull/9)) |
 | F06 | Servidor MCP local (`stdio`) e subcomandos unificados | P1 | F05 (integra F08/F09) | Contratos MCP, T07, T08, T17 (MCP) | Pendente | `feat/mcp-server` |
 | F07 | Skills nativas, Hooks e instalador (Claude Code e Codex) | P1 | F06 | T07, T16, testes de integração por agente, invariante `off` | Pendente | `feat/agent-integrations` |
 | F08 | Busca textual padrão (PostgreSQL + SQLite FTS5) | P1 | F04 | T14, T15 | Pendente | `feat/text-search` |
@@ -120,7 +120,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Commit Git ausente ou divergente é sinalizado explicitamente sem executar checkout/merge/pull/push.
 - **Testes necessários:** **T06**, **T08**, **T09**, **T16** e testes explícitos garantindo que `mem off` nunca contorna proteção em projeto compartilhado.
 - **Status de implementação:** Em revisão.
-- **Branch / PR:** `feat/stale-context-guard` (PR aberto após validação).
+- **Branch / PR:** `feat/stale-context-guard` / [PR #9](https://github.com/Gabrielnasan/MCPMemory/pull/9).
 
 ### F06 — Servidor MCP local (`stdio`)
 
