@@ -125,3 +125,82 @@ class MemoryApiClient:
         if not isinstance(data, dict):
             raise DomainError("invalid_response", "Resposta inesperada ao criar projeto.")
         return data
+
+    def get_project(self, project_id: UUID) -> dict[str, Any]:
+        """Fetch metadata for a single project visible to the authenticated user."""
+        data = self._request_json("GET", f"/v1/projects/{project_id}")
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada de /v1/projects/{id}.")
+        return data
+
+    def list_project_members(self, project_id: UUID) -> list[dict[str, Any]]:
+        """List authorized members of a project."""
+        data = self._request_json("GET", f"/v1/projects/{project_id}/members")
+        if not isinstance(data, list):
+            raise DomainError("invalid_response", "Resposta inesperada ao listar membros.")
+        return data
+
+    def upsert_project_member(
+        self,
+        project_id: UUID,
+        *,
+        username: str,
+        role: str,
+    ) -> dict[str, Any]:
+        """Add or update a member role on a project."""
+        data = self._request_json(
+            "PUT",
+            f"/v1/projects/{project_id}/members/{username}",
+            json_body={"role": role},
+        )
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada ao atualizar membro.")
+        return data
+
+    def get_project_status(self, project_id: UUID) -> dict[str, Any]:
+        """Fetch lightweight project revision marker for sync cycles."""
+        data = self._request_json("GET", f"/v1/projects/{project_id}/status")
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada de /status.")
+        return data
+
+    def submit_operation(
+        self,
+        project_id: UUID,
+        operation: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Submit an append-only operation (accepts 201 created and 200 idempotent replay)."""
+        data = self._request_json(
+            "POST",
+            f"/v1/projects/{project_id}/operations",
+            json_body=operation,
+        )
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada de /operations.")
+        return data
+
+    def list_project_events(
+        self,
+        project_id: UUID,
+        *,
+        generation: int,
+        after: int = 0,
+        until: int | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """List ordered project events in the half-open interval (after, until]."""
+        params: dict[str, str] = {
+            "generation": str(generation),
+            "after": str(after),
+            "limit": str(limit),
+        }
+        if until is not None:
+            params["until"] = str(until)
+        data = self._request_json(
+            "GET",
+            f"/v1/projects/{project_id}/events",
+            params=params,
+        )
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada de /events.")
+        return data
