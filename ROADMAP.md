@@ -12,9 +12,9 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
 | ID | Funcionalidade | Prioridade | Dependências | Cenários / Validação | Status | Branch / PR |
 |---|---|---|---|---|---|---|
 | F00 | Fundação técnica, separação cliente/servidor e stack Caddy HTTPS | P0 | — | Ciclo Alembic, isolamento do cliente base, smoke HTTPS + backup | Concluído | `infra/project-foundation` ([PR #1](https://github.com/Gabrielnasan/MCPMemory/pull/1)) |
-| F01 | Identidade, projetos, papéis e RLS | P0 | F00 | Authz, RLS com `mem_app` (`NOBYPASSRLS`), `login` seguro e `projects` | Em revisão | `feat/identity-projects` ([PR #5](https://github.com/Gabrielnasan/MCPMemory/pull/5)) |
-| F02 | Log de operações aditivas e paginação | P0 | F01 | T01 (servidor), T02, T03 | Em revisão | `feat/operation-log` ([PR #6](https://github.com/Gabrielnasan/MCPMemory/pull/6)) |
-| F03 | Cliente SQLite, CLI base e sincronização incremental | P0 | F02 | T01 (E2E), T05, T06, T10 | Pendente | `feat/client-sync` |
+| F01 | Identidade, projetos, papéis e RLS | P0 | F00 | Authz, RLS com `mem_app` (`NOBYPASSRLS`), `login` seguro e `projects` | Concluído | `feat/identity-projects` ([PR #5](https://github.com/Gabrielnasan/MCPMemory/pull/5)) |
+| F02 | Log de operações aditivas e paginação | P0 | F01 | T01 (servidor), T02, T03 | Concluído | `feat/operation-log` ([PR #6](https://github.com/Gabrielnasan/MCPMemory/pull/6)) |
+| F03 | Cliente SQLite, CLI base e sincronização incremental | P0 | F02 | T01 (E2E), T05, T06, T10 | Em revisão | `feat/client-sync` ([PR #7](https://github.com/Gabrielnasan/MCPMemory/pull/7)) |
 | F04 | Versionamento, revisões, remoções e conflitos | P1 | F03 | T04, T03 (variações), T15 (parcial) | Pendente | `feat/conflict-resolution` |
 | F05 | Proteção contra contexto atrasado, sessões e modo offline | P1 | F03 | T06, T08, T09, T16 | Pendente | `feat/stale-context-guard` |
 | F06 | Servidor MCP local (`stdio`) e subcomandos unificados | P1 | F05 (integra F08/F09) | Contratos MCP, T07, T08, T17 (MCP) | Pendente | `feat/mcp-server` |
@@ -61,7 +61,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Políticas RLS bloqueiam leitura/escrita cruzada mesmo em consultas diretas com `mem_app` (`NOBYPASSRLS`).
   - UUID de projeto nunca é reutilizado; tokens em texto puro nunca são persistidos ou logados.
 - **Testes necessários:** Testes unitários de papéis/permissões; testes de integração PostgreSQL validando RLS com `mem_app`; contratos HTTP de `GET/POST /v1/projects` e rejeição de tokens inválidos/revogados.
-- **Status de implementação:** Em revisão.
+- **Status de implementação:** Concluído (merged em `f2d97e0`).
 - **Branch / PR:** `feat/identity-projects` / [PR #5](https://github.com/Gabrielnasan/MCPMemory/pull/5).
 
 ### F02 — Log de operações aditivas e paginação ordenada
@@ -74,7 +74,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Duas criações concorrentes sobre a mesma `base_rev` recebem revisões contíguas sem lacunas e com `behind_at_submit`/`sync_required` corretos.
   - Repetição da mesma operação devolve o recibo original mesmo após avanço da base; corpo diferente retorna `409 idempotency_mismatch`.
 - **Testes necessários:** **T02** (duas ordens e concorrência real com `threading.Barrier` em duas conexões PostgreSQL), **T03** (perda de recibo e divergência de corpo) e parte servidor de **T01**.
-- **Status de implementação:** Em revisão (PR empilhado sobre `feat/identity-projects`).
+- **Status de implementação:** Concluído (merged via Squash and Merge em `08f29cf`).
 - **Branch / PR:** `feat/operation-log` / [PR #6](https://github.com/Gabrielnasan/MCPMemory/pull/6).
 
 ### F03 — Cliente SQLite, CLI base e sincronização incremental
@@ -88,8 +88,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Queda entre páginas, página repetida ou evento fora de ordem não avança sobre lacunas nem duplica registros.
   - Fluxo completo 40 → 41 → 42 funciona com dois clientes SQLite independentes e PostgreSQL real.
 - **Testes necessários:** **T01 completo** (2 conexões PostgreSQL + 2 bases SQLite independentes nas duas ordens), **T05**, **T06** e **T10** (incluindo alerta de credenciais na prévia e ausência de texto privado em logs).
-- **Status de implementação:** Pendente.
-- **Branch / PR:** `feat/client-sync` (ainda não criada).
+- **Status de implementação:** Em revisão.
+- **Branch / PR:** `feat/client-sync` / [PR #7](https://github.com/Gabrielnasan/MCPMemory/pull/7).
 
 ---
 

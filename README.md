@@ -9,17 +9,37 @@ Memória colaborativa para agentes de IA, implementando a especificação em [sp
 
 ## Estado atual
 
-O projeto concluiu a fase **F00** (fundação técnica, [PR #1](https://github.com/Gabrielnasan/MCPMemory/pull/1)) e encontra-se na fase **F01 — Identidade, espaços de trabalho, projetos, papéis e RLS** (`feat/identity-projects`):
+O projeto concluiu as fases **F00** ([PR #1](https://github.com/Gabrielnasan/MCPMemory/pull/1)), **F01** ([PR #5](https://github.com/Gabrielnasan/MCPMemory/pull/5)) e **F02** ([PR #6](https://github.com/Gabrielnasan/MCPMemory/pull/6)), e encontra-se na fase **F03 — Cliente SQLite, CLI base e sincronização incremental** (`feat/client-sync`):
 
 - Pacote base leve do cliente (`mcpmemory`) desacoplado do extra opcional de servidor (`mcpmemory[server]`).
-- Camada de domínio pura (`src/mcpmemory/domain/`) para identidade, papéis (`reader`, `collaborator`, `owner`), projetos e tokens pessoais (`mem_pat_...` com hash SHA-256).
-- Migrações Alembic `0001_least_privilege_baseline` e `0002_identity_projects_rls` com **Row-Level Security (RLS)** e registro imutável de UUIDs de projeto.
-- API FastAPI com `/healthz`, `/readyz`, `/v1/me`, `/v1/projects`, `/v1/projects/{id}` e `/v1/projects/{id}/members`.
-- CLI administrativa `mem-server-admin` (`bootstrap-user`, `issue-token`, `revoke-token`) e comandos cliente `mem login` (seguro, via TTY ou `--token-stdin`) e `mem projects` / `mem project` (`list`, `create`).
+- Camada de domínio pura (`src/mcpmemory/domain/`) para identidade, papéis (`reader`, `collaborator`, `owner`), projetos, tokens pessoais (`mem_pat_...` com hash SHA-256) e operações aditivas idempotentes.
+- Migrações Alembic `0001_least_privilege_baseline`, `0002_identity_projects_rls` e `0003_operation_log_schema` com **Row-Level Security (RLS)** e registro imutável de UUIDs de projeto.
+- API FastAPI com `/healthz`, `/readyz`, `/v1/me`, `/v1/projects`, `/v1/projects/{id}`, `/v1/projects/{id}/members`, `/v1/projects/{id}/status`, `/v1/projects/{id}/operations` e `/v1/projects/{id}/events`.
+- Cliente local SQLite nativo (`mem`) com modo individual offline (`init`, `save`, `handoff`, `private`, `status`, `history`, `help`), vínculo remoto (`login`, `connect`, `projects`), compartilhamento seletivo com alerta de credenciais (`share --preview` / `--confirm`) e sincronização incremental (`pull`, `sync`).
 - Stack remota Docker Compose (`db`, `migrate`, `api`, `caddy` HTTPS e perfil `backup`) calibrada para orçamento agregado de `672m` (< 1 GB RAM), além de `compose.test.yaml` para testes com PostgreSQL descartável.
 - Pipeline de CI no GitHub Actions (lint, tipos, cliente standalone, testes em Python 3.12/3.14 com PostgreSQL 17, ciclo de migrações, auditoria, validação do Caddyfile, smoke HTTPS e backup).
 
-> **Aviso de proteção:** o cliente de memória (`mem status`, `mem check`, `mem sync`) ainda não está implementado nesta etapa; portanto, **não há proteção ativa contra contexto atrasado** no repositório (conforme item 4 de [AGENTS.md](AGENTS.md)).
+> **Aviso de proteção:** os hooks automáticos (`mem check`, `SessionStart`, `PreToolUse` — fases **F05–F07**) ainda não estão ativos neste repositório; portanto, **não há bloqueio automático contra contexto atrasado** durante esta etapa (conforme item 4 de [AGENTS.md](AGENTS.md)).
+
+### Uso rápido da CLI `mem`
+
+```bash
+# Modo local individual (SQLite, sem Docker ou servidor remoto)
+mem init
+mem save --title "Decisão inicial" --body "Contexto salvo localmente."
+mem private list
+mem status
+
+# Modo equipe (servidor remoto HTTPS)
+mem login --server https://memoria.exemplo.com
+mem projects create leds --name "Projeto LEDS"
+mem connect leds
+mem save --title "Sistema de pilastras" --body "Implementei pilastras."
+mem share <note_id> --preview
+mem share <note_id> --confirm <codigo>
+mem sync --confirm <rev>
+mem history
+```
 
 Consulte [ROADMAP.md](ROADMAP.md) para o plano completo até a versão 1.0.
 

@@ -5,6 +5,7 @@ import getpass
 import json
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from uuid import UUID
 
 import httpx
@@ -17,7 +18,28 @@ from mcpmemory.client.credentials import (
     save_credentials,
     validate_server_url,
 )
-from mcpmemory.domain.errors import AuthenticationError, DomainError
+from mcpmemory.client.store import (
+    BindingMode,
+    LocalMemoryStore,
+    PrivateNoteRecord,
+    SharedEventRecord,
+)
+from mcpmemory.client.sync_service import (
+    SharePreview,
+    build_review_summary,
+    confirm_review,
+    connect_remote_project,
+    get_status_snapshot,
+    init_local_project,
+    prepare_share,
+    publish_approved_share,
+    pull_cycle,
+    pull_until_caught_up,
+    resolve_remote_project,
+)
+from mcpmemory.domain.errors import AuthenticationError, DomainError, ValidationDomainError
+from mcpmemory.domain.models import Role
+from mcpmemory.domain.operations import MemoryPayload, MemoryType
 
 ClientFactory = Callable[[str, str, str | None], MemoryApiClient]
 
@@ -43,6 +65,68 @@ def _add_project_subcommands(parent_parser: argparse.ArgumentParser) -> None:
     create_parser.add_argument("--workspace-id", default=None)
     create_parser.add_argument("--json", action="store_true", dest="as_json")
 
+    members_parser = project_subs.add_parser("members", help="Lista membros de um projeto.")
+    members_parser.add_argument("project")
+    members_parser.add_argument("--workspace-id", default=None)
+    members_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    add_member_parser = project_subs.add_parser(
+        "add-member",
+        help="Adiciona ou atualiza o papel de um membro do projeto.",
+    )
+    add_member_parser.add_argument("project")
+    add_member_parser.add_argument("username")
+    add_member_parser.add_argument(
+        "--role",
+        required=True,
+        choices=[role.value for role in Role],
+    )
+    add_member_parser.add_argument("--workspace-id", default=None)
+    add_member_parser.add_argument("--json", action="store_true", dest="as_json")
+
+
+def _add_private_subcommands(parent_parser: argparse.ArgumentParser) -> None:
+    priv_subs = parent_parser.add_subparsers(dest="private_action", metavar="<action>")
+
+    list_parser = priv_subs.add_parser("list", help="Lista notas privadas locais.")
+    list_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    list_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    show_parser = priv_subs.add_parser("show", help="Exibe uma nota privada local.")
+    show_parser.add_argument("note_id")
+    show_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    show_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    edit_parser = priv_subs.add_parser(
+        "edit",
+        help="Edita nota privada local (nunca altera cópias já compartilhadas).",
+    )
+    edit_parser.add_argument("note_id")
+    edit_parser.add_argument("--title", default=None)
+    edit_parser.add_argument("--body", default=None)
+    edit_parser.add_argument("--component", action="append", dest="components", default=None)
+    edit_parser.add_argument("--task", default=None)
+    edit_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    edit_parser.add_argument("--json", action="store_true", dest="as_json")
+
+
+def _add_save_arguments(parser: argparse.ArgumentParser, *, default_type: str) -> None:
+    parser.add_argument("--title", required=True, help="Título curto da memória.")
+    parser.add_argument("--body", required=True, help="Texto detalhado do rascunho privado.")
+    if default_type == MemoryType.NOTE.value:
+        parser.add_argument(
+            "--type",
+            dest="memory_type",
+            default=default_type,
+            choices=[m.value for m in MemoryType],
+        )
+    parser.add_argument("--component", action="append", dest="components", default=[])
+    parser.add_argument("--task", default=None)
+    parser.add_argument("--branch", default=None)
+    parser.add_argument("--commit", default=None)
+    parser.add_argument("--dir", dest="workspace_dir", default=None)
+    parser.add_argument("--json", action="store_true", dest="as_json")
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Create the top-level CLI argument parser."""
@@ -56,6 +140,15 @@ def build_parser() -> argparse.ArgumentParser:
         version=f"mem {__version__}",
     )
     subparsers = parser.add_subparsers(dest="command", metavar="<command>")
+
+    init_parser = subparsers.add_parser(
+        "init",
+        help="Inicializa um projeto local em SQLite (sem Docker ou servidor remoto).",
+    )
+    init_parser.add_argument("--slug", default=None)
+    init_parser.add_argument("--name", default=None)
+    init_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    init_parser.add_argument("--json", action="store_true", dest="as_json")
 
     login_parser = subparsers.add_parser(
         "login",
@@ -78,28 +171,122 @@ def build_parser() -> argparse.ArgumentParser:
         help="Permite HTTP apenas para localhost/127.0.0.1 em testes locais.",
     )
 
+    connect_parser = subparsers.add_parser(
+        "connect",
+        help="Vincula o diretório atual a um projeto remoto.",
+    )
+    connect_parser.add_argument("project", help="Slug ou UUID do projeto remoto.")
+    connect_parser.add_argument("--workspace-id", default=None)
+    connect_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    connect_parser.add_argument("--json", action="store_true", dest="as_json")
+
     projects_parser = subparsers.add_parser(
         "projects",
-        help="Lista ou cria projetos autorizados.",
+        help="Lista, cria projetos autorizados ou gerencia membros.",
     )
     _add_project_subcommands(projects_parser)
 
     project_parser = subparsers.add_parser(
         "project",
-        help="Atalho para operações de projeto (list, create).",
+        help="Atalho para operações de projeto (list, create, members, add-member).",
     )
     _add_project_subcommands(project_parser)
 
+    status_parser = subparsers.add_parser(
+        "status",
+        help="Mostra projeto atual, revisão do servidor (head), applied e reviewed.",
+    )
+    status_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    status_parser.add_argument("--session-id", default=None)
+    status_parser.add_argument("--offline", action="store_true")
+    status_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    save_parser = subparsers.add_parser(
+        "save",
+        help="Salva rascunho ou nota localmente no SQLite (nunca envia à equipe).",
+    )
+    _add_save_arguments(save_parser, default_type=MemoryType.NOTE.value)
+
+    handoff_parser = subparsers.add_parser(
+        "handoff",
+        help="Salva rascunho privado de continuidade (tipo handoff) localmente.",
+    )
+    _add_save_arguments(handoff_parser, default_type=MemoryType.HANDOFF.value)
+
+    private_parser = subparsers.add_parser(
+        "private",
+        help="Lista, exibe ou edita notas privadas locais.",
+    )
+    _add_private_subcommands(private_parser)
+
+    share_parser = subparsers.add_parser(
+        "share",
+        help="Abre prévia e envia cópia aprovada de uma nota privada para a equipe.",
+    )
+    share_parser.add_argument("note_id", help="UUID da nota privada local.")
+    share_parser.add_argument("--preview", action="store_true")
+    share_parser.add_argument("--confirm", default=None, help="Código de confirmação da prévia.")
+    share_parser.add_argument(
+        "--allow-secret-warning",
+        action="store_true",
+        help="Permite publicar mesmo com alerta de possível credencial (use apenas em testes).",
+    )
+    share_parser.add_argument(
+        "--sync",
+        action="store_true",
+        help="Executa pull incremental logo após publicar a operação.",
+    )
+    share_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    share_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    pull_parser = subparsers.add_parser(
+        "pull",
+        help="Baixa novidades em ordem crescente sem sobrescrever rascunhos locais.",
+    )
+    pull_parser.add_argument("--limit", type=int, default=100)
+    pull_parser.add_argument("--single-cycle", action="store_true")
+    pull_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    pull_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    sync_parser = subparsers.add_parser(
+        "sync",
+        help="Baixa novidades, exibe resumo e opcionalmente confirma a revisão da sessão.",
+    )
+    sync_parser.add_argument("--limit", type=int, default=100)
+    sync_parser.add_argument("--confirm", type=int, default=None)
+    sync_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    sync_parser.add_argument("--session-id", default=None)
+    sync_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    history_parser = subparsers.add_parser(
+        "history",
+        help="Lista eventos compartilhados ordenados aplicados localmente.",
+    )
+    history_parser.add_argument("--limit", type=int, default=None)
+    history_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    history_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    subparsers.add_parser("help", help="Exibe ajuda dos subcomandos disponíveis.")
     return parser
+
+
+def _parse_uuid(raw_value: str, *, field_name: str) -> UUID:
+    try:
+        return UUID(raw_value)
+    except ValueError as exc:
+        raise DomainError("invalid_uuid", f"{field_name} deve ser um UUID válido.") from exc
 
 
 def _parse_optional_uuid(raw_value: str | None) -> UUID | None:
     if raw_value is None:
         return None
-    try:
-        return UUID(raw_value)
-    except ValueError as exc:
-        raise DomainError("invalid_uuid", "workspace-id deve ser um UUID válido.") from exc
+    return _parse_uuid(raw_value, field_name="workspace-id")
+
+
+def _parse_dir(raw_value: str | None) -> Path | None:
+    if raw_value is None:
+        return None
+    return Path(raw_value)
 
 
 def _read_login_token(*, use_stdin: bool) -> str:
@@ -117,6 +304,117 @@ def _read_login_token(*, use_stdin: bool) -> str:
     if not token:
         raise AuthenticationError("empty_token", "Nenhum token informado.")
     return token
+
+
+def _note_to_dict(note: PrivateNoteRecord) -> dict[str, object]:
+    return {
+        "note_id": str(note.note_id),
+        "project_id": str(note.project_id),
+        "generation": note.generation,
+        "base_rev": note.base_rev,
+        "visibility": "private",
+        "payload": note.payload.to_canonical_dict(),
+        "created_at": note.created_at,
+        "updated_at": note.updated_at,
+    }
+
+
+def _event_to_dict(ev: SharedEventRecord) -> dict[str, object]:
+    return {
+        "rev": ev.rev,
+        "generation": ev.generation,
+        "operation_id": str(ev.operation_id),
+        "kind": ev.kind,
+        "actor_username": ev.actor_username,
+        "memory_id": str(ev.memory_id),
+        "item_version": ev.item_version,
+        "base_rev": ev.base_rev,
+        "type": ev.memory_type,
+        "title": ev.title,
+        "body": ev.body,
+        "components": list(ev.components),
+        "task": ev.task,
+        "branch": ev.branch,
+        "commit": ev.commit,
+        "purged_at": ev.purged_at,
+        "created_at": ev.created_at,
+    }
+
+
+def _preview_to_dict(preview: SharePreview) -> dict[str, object]:
+    return {
+        "server_key": preview.server_key,
+        "account_username": preview.account_username,
+        "project_id": str(preview.project_id),
+        "project_slug": preview.project_slug,
+        "project_name": preview.project_name,
+        "audience": preview.audience,
+        "generation": preview.generation,
+        "base_rev": preview.base_rev,
+        "note_id": str(preview.note_id),
+        "payload": preview.payload.to_canonical_dict(),
+        "secret_findings": [
+            {
+                "rule_id": item.rule_id,
+                "field": item.field,
+                "description": item.description,
+            }
+            for item in preview.secret_findings
+        ],
+        "approval_digest": preview.approval_digest,
+    }
+
+
+def _print_preview(preview: SharePreview) -> None:
+    print("Prévia de compartilhamento (somente leitura — nada foi enviado):")
+    print(f"  Destino: {preview.server_key} / {preview.project_slug} ({preview.project_id})")
+    print(f"  Conta: {preview.account_username}")
+    print(f"  Público: {preview.audience}")
+    print(f"  Geração: {preview.generation} | base_rev: {preview.base_rev}")
+    print(f"  Nota privada: {preview.note_id}")
+    print(f"  Tipo: {preview.payload.memory_type.value}")
+    print(f"  Título: {preview.payload.title}")
+    print(f"  Corpo: {preview.payload.body}")
+    if preview.payload.components:
+        print(f"  Componentes: {', '.join(preview.payload.components)}")
+    if preview.payload.task:
+        print(f"  Tarefa: {preview.payload.task}")
+    if preview.secret_findings:
+        print("  ALERTAS DE CREDENCIAIS:")
+        for finding in preview.secret_findings:
+            print(f"    - [{finding.field}] {finding.description} ({finding.rule_id})")
+    print(f"  Código de confirmação: {preview.approval_digest}")
+    print(f"  Para confirmar: mem share {preview.note_id} --confirm {preview.approval_digest}")
+
+
+def _cmd_init(args: argparse.Namespace) -> int:
+    with LocalMemoryStore() as store:
+        binding = init_local_project(
+            store,
+            directory=_parse_dir(args.workspace_dir),
+            slug=args.slug,
+            name=args.name,
+        )
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "mode": binding.mode.value,
+                    "workspace_root": binding.workspace_root,
+                    "project_id": str(binding.project_id),
+                    "project_slug": binding.project_slug,
+                    "project_name": binding.project_name,
+                    "generation": binding.generation,
+                }
+            )
+        )
+        return 0
+    print(
+        f"Projeto local inicializado: {binding.project_slug} ({binding.project_id}) "
+        f"em {binding.workspace_root}"
+    )
+    print("Modo local individual ativo (SQLite, sem Docker ou servidor remoto).")
+    return 0
 
 
 def _cmd_login(args: argparse.Namespace, client_factory: ClientFactory) -> int:
@@ -142,10 +440,49 @@ def _cmd_login(args: argparse.Namespace, client_factory: ClientFactory) -> int:
     return 0
 
 
-def _cmd_projects(
-    args: argparse.Namespace,
-    client_factory: ClientFactory,
-) -> int:
+def _cmd_connect(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    creds = load_credentials()
+    workspace_id = _parse_optional_uuid(args.workspace_id)
+    with (
+        LocalMemoryStore() as store,
+        client_factory(creds.server_url, creds.token, creds.ca_cert) as client,
+    ):
+        binding, head_rev = connect_remote_project(
+            store,
+            client,
+            creds,
+            identifier=args.project,
+            directory=_parse_dir(args.workspace_dir),
+            workspace_id=workspace_id,
+        )
+        cursor = store.get_or_init_cursor(binding)
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "mode": binding.mode.value,
+                    "server_url": binding.server_key,
+                    "username": binding.account_username,
+                    "workspace_root": binding.workspace_root,
+                    "project_id": str(binding.project_id),
+                    "project_slug": binding.project_slug,
+                    "project_name": binding.project_name,
+                    "generation": binding.generation,
+                    "applied_rev": cursor.applied_rev,
+                    "server_head": head_rev,
+                }
+            )
+        )
+        return 0
+    print(
+        f"Diretório {binding.workspace_root} vinculado a "
+        f"{binding.project_slug} ({binding.project_id}) "
+        f"gen={binding.generation} head={head_rev} applied={cursor.applied_rev}."
+    )
+    return 0
+
+
+def _cmd_projects(args: argparse.Namespace, client_factory: ClientFactory) -> int:
     creds = load_credentials()
     action = args.project_action or "list"
     as_json = bool(getattr(args, "as_json", False))
@@ -189,7 +526,349 @@ def _cmd_projects(
             )
             return 0
 
+        if action == "members":
+            project = resolve_remote_project(client, args.project, workspace_id=workspace_id)
+            members = client.list_project_members(UUID(str(project["id"])))
+            if as_json:
+                print(json.dumps(members))
+                return 0
+            for member in members:
+                print(f"{member['username']} ({member['display_name']}) role={member['role']}")
+            return 0
+
+        if action == "add-member":
+            project = resolve_remote_project(client, args.project, workspace_id=workspace_id)
+            member = client.upsert_project_member(
+                UUID(str(project["id"])),
+                username=args.username,
+                role=args.role,
+            )
+            if as_json:
+                print(json.dumps(member))
+                return 0
+            print(
+                f"Membro atualizado em {project['slug']}: "
+                f"{member['username']} role={member['role']}"
+            )
+            return 0
+
     raise DomainError("unknown_action", f"Ação de projeto desconhecida: {action}")
+
+
+def _cmd_status(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    directory = _parse_dir(args.workspace_dir)
+    with LocalMemoryStore() as store:
+        binding = store.resolve_binding(directory)
+        api_client: MemoryApiClient | None = None
+        if binding.mode is BindingMode.REMOTE and not args.offline:
+            try:
+                creds = load_credentials()
+                api_client = client_factory(creds.server_url, creds.token, creds.ca_cert)
+            except DomainError:
+                api_client = None
+        try:
+            snap = get_status_snapshot(
+                store,
+                api_client,
+                directory=directory,
+                session_id=args.session_id,
+            )
+        finally:
+            if api_client is not None:
+                api_client.close()
+
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "mode": snap.binding.mode.value,
+                    "workspace_root": snap.binding.workspace_root,
+                    "server_key": snap.binding.server_key,
+                    "account_username": snap.binding.account_username,
+                    "project_id": str(snap.binding.project_id),
+                    "project_slug": snap.binding.project_slug,
+                    "generation": snap.binding.generation,
+                    "session_id": snap.session_id,
+                    "applied_rev": snap.applied_rev,
+                    "reviewed_rev": snap.reviewed_rev,
+                    "last_known_head": snap.last_known_head,
+                    "server_head": snap.server_head,
+                    "server_state": snap.server_state,
+                    "server_role": snap.server_role,
+                    "private_notes_count": snap.private_notes_count,
+                    "shared_memories_count": snap.shared_memories_count,
+                    "pending_approved_count": snap.pending_approved_count,
+                    "pending_sync_count": snap.pending_sync_count,
+                    "offline_error": snap.offline_error,
+                    "edit_ready": snap.edit_ready,
+                    "status_label": snap.status_label,
+                }
+            )
+        )
+        return 0
+
+    head_display = str(snap.server_head) if snap.server_head is not None else "n/a"
+    reviewed_display = str(snap.reviewed_rev) if snap.reviewed_rev is not None else "nenhuma"
+    print(f"Projeto: {snap.binding.project_slug} ({snap.binding.project_id})")
+    print(f"Modo: {snap.binding.mode.value} | Estado: {snap.status_label}")
+    print(
+        f"Revisões: head={head_display} applied={snap.applied_rev} "
+        f"reviewed={reviewed_display} (sessão={snap.session_id})"
+    )
+    print(
+        f"Itens: privados={snap.private_notes_count} "
+        f"compartilhados={snap.shared_memories_count} "
+        f"aguardando_sync={snap.pending_sync_count}"
+    )
+    if snap.offline_error:
+        print(f"Aviso: {snap.offline_error}")
+    return 0
+
+
+def _cmd_save(args: argparse.Namespace, *, default_type: str) -> int:
+    memory_type = MemoryType(getattr(args, "memory_type", default_type))
+    payload = MemoryPayload(
+        memory_type=memory_type,
+        title=args.title,
+        body=args.body,
+        components=tuple(args.components or ()),
+        task=args.task,
+        branch=args.branch,
+        commit=args.commit,
+    )
+    with LocalMemoryStore() as store:
+        binding = store.resolve_binding(_parse_dir(args.workspace_dir))
+        note = store.create_private_note(binding, payload)
+    if args.as_json:
+        print(json.dumps(_note_to_dict(note)))
+        return 0
+    print(
+        f"Rascunho privado salvo: {note.note_id} "
+        f"({note.payload.memory_type.value}) base_rev={note.base_rev} "
+        f"título='{note.payload.title}'"
+    )
+    return 0
+
+
+def _cmd_private(args: argparse.Namespace) -> int:
+    action = args.private_action or "list"
+    directory = _parse_dir(getattr(args, "workspace_dir", None))
+    as_json = bool(getattr(args, "as_json", False))
+
+    with LocalMemoryStore() as store:
+        binding = store.resolve_binding(directory)
+        if action == "list":
+            notes = store.list_private_notes(binding)
+            if as_json:
+                print(json.dumps([_note_to_dict(note) for note in notes]))
+                return 0
+            if not notes:
+                print("Nenhuma nota privada encontrada neste projeto.")
+                return 0
+            for note in notes:
+                print(
+                    f"{note.note_id} [{note.payload.memory_type.value}] "
+                    f"base_rev={note.base_rev} {note.payload.title}"
+                )
+            return 0
+
+        note_id = _parse_uuid(args.note_id, field_name="note_id")
+        if action == "show":
+            note = store.get_private_note(binding, note_id)
+            if as_json:
+                print(json.dumps(_note_to_dict(note)))
+                return 0
+            print(f"ID: {note.note_id} (privado)")
+            print(f"Tipo: {note.payload.memory_type.value} | base_rev: {note.base_rev}")
+            print(f"Título: {note.payload.title}")
+            print(f"Corpo: {note.payload.body}")
+            return 0
+
+        if action == "edit":
+            note = store.update_private_note(
+                binding,
+                note_id,
+                title=args.title,
+                body=args.body,
+                components=args.components,
+                task=args.task,
+            )
+            if as_json:
+                print(json.dumps(_note_to_dict(note)))
+                return 0
+            print(f"Nota privada atualizada: {note.note_id} '{note.payload.title}'")
+            return 0
+
+    raise DomainError("unknown_action", f"Ação privada desconhecida: {action}")
+
+
+def _cmd_share(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    note_id = _parse_uuid(args.note_id, field_name="note_id")
+    directory = _parse_dir(args.workspace_dir)
+    with LocalMemoryStore() as store:
+        preview = prepare_share(store, note_id=note_id, directory=directory)
+        if args.preview:
+            if args.as_json:
+                print(json.dumps(_preview_to_dict(preview)))
+            else:
+                _print_preview(preview)
+            return 0
+
+        confirmed_digest = args.confirm
+        if confirmed_digest is None:
+            if not sys.stdin.isatty():
+                raise ValidationDomainError(
+                    "confirmation_required",
+                    "Compartilhamento requer confirmação humana explícita "
+                    "(use --preview para inspecionar e --confirm <código> para enviar).",
+                )
+            _print_preview(preview)
+            confirmed_digest = input("Digite o código de confirmação para enviar: ").strip()
+
+        creds = load_credentials()
+        with client_factory(creds.server_url, creds.token, creds.ca_cert) as client:
+            result = publish_approved_share(
+                store,
+                client,
+                note_id=note_id,
+                confirmed_digest=confirmed_digest,
+                directory=directory,
+                allow_secret_warning=bool(args.allow_secret_warning),
+            )
+            pull_result = (
+                pull_until_caught_up(store, client, directory=directory) if args.sync else None
+            )
+
+    if args.as_json:
+        output: dict[str, object] = {
+            "operation_id": str(result.operation_id),
+            "memory_id": str(result.memory_id),
+            "source_note_id": str(result.source_note_id),
+            "event_rev": result.event_rev,
+            "head_at_commit": result.head_at_commit,
+            "previous_head": result.previous_head,
+            "applied_rev": result.applied_rev,
+            "behind_at_submit": result.behind_at_submit,
+            "sync_required": result.sync_required,
+            "pending_count": result.pending_count,
+            "message": result.message,
+        }
+        if pull_result is not None:
+            output["synced_applied_rev"] = pull_result.applied_after
+        print(json.dumps(output))
+        return 0
+
+    print(result.message)
+    if pull_result is not None:
+        print(
+            f"Sincronização concluída: applied={pull_result.applied_after} "
+            f"({pull_result.events_applied} evento(s) aplicado(s))."
+        )
+    return 0
+
+
+def _cmd_pull(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    directory = _parse_dir(args.workspace_dir)
+    creds = load_credentials()
+    with (
+        LocalMemoryStore() as store,
+        client_factory(creds.server_url, creds.token, creds.ca_cert) as client,
+    ):
+        result = (
+            pull_cycle(store, client, directory=directory, page_limit=args.limit)
+            if args.single_cycle
+            else pull_until_caught_up(store, client, directory=directory, page_limit=args.limit)
+        )
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "applied_before": result.applied_before,
+                    "applied_after": result.applied_after,
+                    "cycle_until": result.cycle_until,
+                    "server_head_after": result.server_head_after,
+                    "events_applied": result.events_applied,
+                    "pages_fetched": result.pages_fetched,
+                    "cycles_executed": result.cycles_executed,
+                    "more_available": result.more_available,
+                }
+            )
+        )
+        return 0
+    print(
+        f"Pull concluído: applied={result.applied_after} "
+        f"head={result.server_head_after} "
+        f"eventos={result.events_applied} páginas={result.pages_fetched}"
+    )
+    return 0
+
+
+def _cmd_sync(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    directory = _parse_dir(args.workspace_dir)
+    creds = load_credentials()
+    with (
+        LocalMemoryStore() as store,
+        client_factory(creds.server_url, creds.token, creds.ca_cert) as client,
+    ):
+        pull_result = pull_until_caught_up(
+            store,
+            client,
+            directory=directory,
+            page_limit=args.limit,
+        )
+        summary = build_review_summary(store, directory=directory, session_id=args.session_id)
+        confirmation = None
+        if args.confirm is not None:
+            confirmation = confirm_review(
+                store,
+                client,
+                confirmed_rev=args.confirm,
+                directory=directory,
+                session_id=args.session_id,
+            )
+
+    if args.as_json:
+        payload: dict[str, object] = {
+            "applied_before": pull_result.applied_before,
+            "applied_after": pull_result.applied_after,
+            "server_head_after": pull_result.server_head_after,
+            "events_applied": pull_result.events_applied,
+            "session_id": summary.session_id,
+            "reviewed_rev": confirmation.reviewed_rev if confirmation else summary.reviewed_rev,
+            "concurrent_detected": summary.concurrent_detected,
+            "summary": summary.message,
+            "edit_ready": confirmation.edit_ready if confirmation else False,
+            "confirmation_reason": confirmation.reason if confirmation else None,
+        }
+        print(json.dumps(payload))
+        return 0
+
+    print(
+        f"Sincronização: {pull_result.applied_before} -> {pull_result.applied_after} "
+        f"(server_head={pull_result.server_head_after}, "
+        f"eventos={pull_result.events_applied})."
+    )
+    print(summary.message)
+    if confirmation is not None:
+        print(confirmation.reason)
+    return 0
+
+
+def _cmd_history(args: argparse.Namespace) -> int:
+    directory = _parse_dir(args.workspace_dir)
+    with LocalMemoryStore() as store:
+        binding = store.resolve_binding(directory)
+        events = store.list_shared_events(binding, after_rev=0, limit=args.limit)
+    if args.as_json:
+        print(json.dumps([_event_to_dict(ev) for ev in events]))
+        return 0
+    if not events:
+        print("Nenhum evento compartilhado aplicado localmente.")
+        return 0
+    for ev in events:
+        title = ev.title if ev.title is not None else "(item removido)"
+        print(f"rev={ev.rev} actor={ev.actor_username} id={ev.memory_id} {title}")
+    return 0
 
 
 def main(
@@ -206,10 +885,33 @@ def main(
 
     resolved_factory = client_factory or _default_client_factory
     try:
+        if args.command == "init":
+            return _cmd_init(args)
         if args.command == "login":
             return _cmd_login(args, resolved_factory)
+        if args.command == "connect":
+            return _cmd_connect(args, resolved_factory)
         if args.command in {"projects", "project"}:
             return _cmd_projects(args, resolved_factory)
+        if args.command == "status":
+            return _cmd_status(args, resolved_factory)
+        if args.command == "save":
+            return _cmd_save(args, default_type=MemoryType.NOTE.value)
+        if args.command == "handoff":
+            return _cmd_save(args, default_type=MemoryType.HANDOFF.value)
+        if args.command == "private":
+            return _cmd_private(args)
+        if args.command == "share":
+            return _cmd_share(args, resolved_factory)
+        if args.command == "pull":
+            return _cmd_pull(args, resolved_factory)
+        if args.command == "sync":
+            return _cmd_sync(args, resolved_factory)
+        if args.command == "history":
+            return _cmd_history(args)
+        if args.command == "help":
+            parser.print_help()
+            return 0
         parser.print_help()
         return 2
     except (DomainError, httpx.HTTPError) as exc:

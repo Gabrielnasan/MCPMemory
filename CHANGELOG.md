@@ -8,7 +8,13 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ### Adicionado
 
-- **F02 (`feat/operation-log`):**
+- **F03 (`feat/client-sync`):**
+  - Armazenamento local nativo em SQLite (`src/mcpmemory/client/store.py`) com WAL, transações `BEGIN IMMEDIATE` e separação estrita entre `directory_bindings`, `private_notes`, `outbox_operations`, `shared_events`, `shared_memories`, `sync_cursors` e `session_reviews`.
+  - Scanner local de possíveis credenciais (`src/mcpmemory/client/secret_scanner.py`) executado antes do compartilhamento sem ecoar o valor detectado.
+  - Serviço de sincronização incremental (`src/mcpmemory/client/sync_service.py`) garantindo que recibo nunca avança `applied_rev`, download em ordem contígua por página (`T05`), rechecagem de novas revisões ao fim do ciclo (`T06`), cópia aprovada imutável (`T10`) e confirmação de revisão por sessão.
+  - Expansão da CLI `mem` com `init` (modo solo offline sem Docker/PostgreSQL), `connect`, `status`, `save`, `handoff`, `private` (`list`, `show`, `edit`), `share` (`--preview`, `--confirm`, `--allow-secret-warning`, `--sync`), `pull`, `sync`, `history`, `help` e `projects members` / `add-member`.
+  - Testes unitários de modo solo, scanner, aprovação e falhas **T05**, além de testes E2E em PostgreSQL 17 + dois SQLites independentes cobrindo **T01 (completo)**, **T06**, **T10** e **T14**.
+- **F02 (`feat/operation-log`, PR #6):**
   - Domínio de operações aditivas (`src/mcpmemory/domain/operations.py`) com validação de payloads e fingerprint SHA-256 canônico para idempotência estrita.
   - Migração Alembic `0003_operation_log_schema` criando `memories`, `memory_versions`, `events`, `receipts` e `jobs` com RLS habilitado.
   - Endpoints `GET /v1/projects/{id}/status`, `POST /v1/projects/{id}/operations` (serializado com `SELECT ... FOR UPDATE`, recibo idempotente, `behind_at_submit`/`sync_required`) e `GET /v1/projects/{id}/events` (faixa `(after, until]` crescente incluindo o próprio autor).
