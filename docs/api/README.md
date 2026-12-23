@@ -39,9 +39,10 @@ Authorization: Bearer mem_pat_<segredo>
 | `GET` | `/v1/projects/{project_id}/members` | Bearer | Lista membros do projeto. | `200`, `401`, `404` |
 | `PUT` | `/v1/projects/{project_id}/members/{username}` | Bearer | Adiciona ou altera o papel de um membro ativo do mesmo workspace no projeto. Apenas `owner`. Protege contra rebaixar o último `owner` (`409 last_owner`). | `200`, `401`, `403`, `404`, `409` |
 | `GET` | `/v1/projects/{project_id}/status` | Bearer | Retorna `generation`, `head_rev`, `state` e `role` para o ciclo de sincronização. | `200`, `401`, `404` |
-| `POST` | `/v1/projects/{project_id}/operations` | Bearer | Acrescenta operação aditiva (`kind="create"`) serializada com `SELECT ... FOR UPDATE`. Repetição idêntica devolve `200` com recibo original; divergência retorna `409 idempotency_mismatch`. | `201`, `200`, `400`, `401`, `403`, `404`, `409` |
-| `GET` | `/v1/projects/{project_id}/events` | Bearer | Lista eventos ordenados no intervalo `(after, until]` (`generation`, `after`, `until`, `limit`), incluindo eventos do próprio autor, com `next_after` e `has_more`. | `200`, `400`, `401`, `404`, `409` |
+| `POST` | `/v1/projects/{project_id}/operations` | Bearer | Acrescenta operação (`create`, `update`, `delete`) serializada com `SELECT ... FOR UPDATE`. Suporta `exclusive_key`, `source_refs`, `expected_version` condicional e tombstones com expurgo retroativo de conteúdo. Repetição idêntica devolve `200`; conflitos retornam `409` (`version_conflict`, `stale_base`, `key_conflict`, `item_exists`, `item_deleted`, `idempotency_mismatch`). | `201`, `200`, `400`, `401`, `403`, `404`, `409` |
+| `GET` | `/v1/projects/{project_id}/memories/{memory_id}` | Bearer | Consulta a projeção vigente (ou tombstone sem conteúdo) de uma memória visível ao membro. | `200`, `401`, `404` |
+| `GET` | `/v1/projects/{project_id}/events` | Bearer | Lista eventos ordenados no intervalo `(after, until]` (`generation`, `after`, `until`, `limit`), incluindo eventos do próprio autor e tombstones sem texto, com `next_after` e `has_more`. | `200`, `400`, `401`, `404`, `409` |
 
 ## Contratos planejados
 
-- **F04–F12:** revisões/remoções, busca textual, grafo (`relations`/`impact`), administração de projetos, exportação JSONL, SSE e fotografias consistentes.
+- **F05–F12:** busca textual, grafo (`relations`/`impact`), administração de projetos, exportação JSONL, SSE e fotografias consistentes.

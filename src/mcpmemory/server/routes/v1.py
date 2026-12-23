@@ -16,6 +16,7 @@ from mcpmemory.server.schemas import (
     CreateProjectRequest,
     EventPageResponse,
     EventPayloadResponse,
+    MemoryDetailResponse,
     MemoryEventResponse,
     MeResponse,
     OperationReceiptResponse,
@@ -190,14 +191,9 @@ def submit_operation(
     principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
     engine: Annotated[Engine, Depends(_get_engine)],
 ) -> OperationReceiptResponse:
-    command = SubmitOperationCommand(
-        operation_id=payload.operation_id,
-        generation=payload.generation,
-        base_rev=payload.base_rev,
-        kind=payload.kind,
-        memory_id=payload.memory_id,
-        expected_version=payload.expected_version,
-        payload=MemoryPayload(
+    op_payload: MemoryPayload | None = None
+    if payload.payload is not None:
+        op_payload = MemoryPayload(
             memory_type=payload.payload.type,
             title=payload.payload.title,
             body=payload.payload.body,
@@ -205,7 +201,17 @@ def submit_operation(
             task=payload.payload.task,
             branch=payload.payload.branch,
             commit=payload.payload.commit,
-        ),
+            exclusive_key=payload.payload.exclusive_key,
+            source_refs=tuple(payload.payload.source_refs),
+        )
+    command = SubmitOperationCommand(
+        operation_id=payload.operation_id,
+        generation=payload.generation,
+        base_rev=payload.base_rev,
+        kind=payload.kind,
+        memory_id=payload.memory_id,
+        expected_version=payload.expected_version,
+        payload=op_payload,
     )
     with user_transaction(engine, principal.user_id) as connection:
         receipt = operations_repo.submit_operation(
@@ -226,6 +232,45 @@ def submit_operation(
         previous_head=receipt.previous_head,
         behind_at_submit=receipt.behind_at_submit,
         sync_required=receipt.sync_required,
+    )
+
+
+@router.get("/projects/{project_id}/memories/{memory_id}", response_model=MemoryDetailResponse)
+def get_memory(
+    project_id: UUID,
+    memory_id: UUID,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> MemoryDetailResponse:
+    with user_transaction(engine, principal.user_id) as connection:
+        detail = operations_repo.get_memory(
+            connection,
+            user_id=principal.user_id,
+            project_id=project_id,
+            memory_id=memory_id,
+        )
+    return MemoryDetailResponse(
+        project_id=detail.project_id,
+        generation=detail.generation,
+        memory_id=detail.memory_id,
+        current_version=detail.current_version,
+        state=detail.state.value,
+        type=detail.memory_type,
+        exclusive_key=detail.exclusive_key,
+        created_by=detail.created_by,
+        author_username=detail.author_username,
+        created_rev=detail.created_rev,
+        updated_rev=detail.updated_rev,
+        title=detail.title,
+        body=detail.body,
+        components=list(detail.components),
+        task=detail.task,
+        branch=detail.branch,
+        commit=detail.commit,
+        source_refs=list(detail.source_refs),
+        purged_at=detail.purged_at,
+        created_at=detail.created_at,
+        updated_at=detail.updated_at,
     )
 
 
@@ -277,6 +322,8 @@ def list_events(
                     task=event.task,
                     branch=event.branch,
                     commit=event.commit,
+                    exclusive_key=event.exclusive_key,
+                    source_refs=list(event.source_refs),
                 ),
             )
             for event in events

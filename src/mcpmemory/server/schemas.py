@@ -79,6 +79,8 @@ class MemoryPayloadSchema(BaseModel):
     task: str | None = Field(default=None, max_length=128)
     branch: str | None = Field(default=None, max_length=128)
     commit: str | None = Field(default=None, max_length=128)
+    exclusive_key: str | None = Field(default=None, max_length=128)
+    source_refs: list[str] = Field(default_factory=list, max_length=32)
 
 
 class SubmitOperationRequest(BaseModel):
@@ -90,7 +92,7 @@ class SubmitOperationRequest(BaseModel):
     kind: OperationKind
     memory_id: UUID
     expected_version: int | None = None
-    payload: MemoryPayloadSchema
+    payload: MemoryPayloadSchema | None = None
 
 
 class OperationReceiptResponse(BaseModel):
@@ -127,6 +129,8 @@ class EventPayloadResponse(BaseModel):
     task: str | None
     branch: str | None
     commit: str | None
+    exclusive_key: str | None = None
+    source_refs: list[str] = Field(default_factory=list)
 
 
 class MemoryEventResponse(BaseModel):
@@ -156,3 +160,29 @@ class EventPageResponse(BaseModel):
     next_after: int
     has_more: bool
     events: list[MemoryEventResponse]
+
+
+class MemoryDetailResponse(BaseModel):
+    """Current versioned projection of a shared memory (or tombstone marker)."""
+
+    project_id: UUID
+    generation: int
+    memory_id: UUID
+    current_version: int
+    state: str
+    type: str
+    exclusive_key: str | None
+    created_by: UUID
+    author_username: str
+    created_rev: int
+    updated_rev: int
+    title: str | None
+    body: str | None
+    components: list[str]
+    task: str | None
+    branch: str | None
+    commit: str | None
+    source_refs: list[str]
+    purged_at: datetime | None
+    created_at: datetime
+    updated_at: datetime

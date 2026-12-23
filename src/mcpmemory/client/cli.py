@@ -25,19 +25,30 @@ from mcpmemory.client.store import (
     SharedEventRecord,
 )
 from mcpmemory.client.sync_service import (
+    DeletePreview,
     SharePreview,
     build_review_summary,
+    compute_draft_diff,
+    compute_version_diff,
     confirm_review,
     connect_remote_project,
     get_status_snapshot,
     init_local_project,
+    prepare_delete,
     prepare_share,
+    publish_approved_delete,
     publish_approved_share,
     pull_cycle,
     pull_until_caught_up,
+    resolve_conflict_draft,
     resolve_remote_project,
 )
-from mcpmemory.domain.errors import AuthenticationError, DomainError, ValidationDomainError
+from mcpmemory.domain.errors import (
+    AuthenticationError,
+    DomainError,
+    NotFoundError,
+    ValidationDomainError,
+)
 from mcpmemory.domain.models import Role
 from mcpmemory.domain.operations import MemoryPayload, MemoryType
 
@@ -106,8 +117,17 @@ def _add_private_subcommands(parent_parser: argparse.ArgumentParser) -> None:
     edit_parser.add_argument("--body", default=None)
     edit_parser.add_argument("--component", action="append", dest="components", default=None)
     edit_parser.add_argument("--task", default=None)
+    edit_parser.add_argument("--exclusive-key", default=None)
+    edit_parser.add_argument("--source-ref", action="append", dest="source_refs", default=None)
     edit_parser.add_argument("--dir", dest="workspace_dir", default=None)
     edit_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    delete_parser = priv_subs.add_parser(
+        "delete",
+        help="Remove apenas um rascunho privado local.",
+    )
+    delete_parser.add_argument("note_id")
+    delete_parser.add_argument("--dir", dest="workspace_dir", default=None)
 
 
 def _add_save_arguments(parser: argparse.ArgumentParser, *, default_type: str) -> None:
@@ -124,6 +144,10 @@ def _add_save_arguments(parser: argparse.ArgumentParser, *, default_type: str) -
     parser.add_argument("--task", default=None)
     parser.add_argument("--branch", default=None)
     parser.add_argument("--commit", default=None)
+    parser.add_argument("--exclusive-key", default=None)
+    parser.add_argument("--source-ref", action="append", dest="source_refs", default=[])
+    parser.add_argument("--target-memory", default=None)
+    parser.add_argument("--expected-version", type=int, default=None)
     parser.add_argument("--dir", dest="workspace_dir", default=None)
     parser.add_argument("--json", action="store_true", dest="as_json")
 
@@ -203,7 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     save_parser = subparsers.add_parser(
         "save",
-        help="Salva rascunho ou nota localmente no SQLite (nunca envia à equipe).",
+        help="Salva rascunho ou proposta de revisão localmente no SQLite.",
     )
     _add_save_arguments(save_parser, default_type=MemoryType.NOTE.value)
 
@@ -215,13 +239,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     private_parser = subparsers.add_parser(
         "private",
-        help="Lista, exibe ou edita notas privadas locais.",
+        help="Lista, exibe, edita ou remove notas privadas locais.",
     )
     _add_private_subcommands(private_parser)
 
     share_parser = subparsers.add_parser(
         "share",
-        help="Abre prévia e envia cópia aprovada de uma nota privada para a equipe.",
+        help="Abre prévia e envia cópia aprovada (create ou update) para a equipe.",
     )
     share_parser.add_argument("note_id", help="UUID da nota privada local.")
     share_parser.add_argument("--preview", action="store_true")
@@ -238,6 +262,41 @@ def build_parser() -> argparse.ArgumentParser:
     )
     share_parser.add_argument("--dir", dest="workspace_dir", default=None)
     share_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    delete_parser = subparsers.add_parser(
+        "delete",
+        help="Abre prévia e remove memória compartilhada criando tombstone sem conteúdo.",
+    )
+    delete_parser.add_argument("memory_id", help="UUID da memória compartilhada.")
+    delete_parser.add_argument("--preview", action="store_true")
+    delete_parser.add_argument("--confirm", default=None, help="Código de confirmação da prévia.")
+    delete_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    delete_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    diff_parser = subparsers.add_parser(
+        "diff",
+        help="Compara versões de uma memória ou base/rascunho local vs revisão remota.",
+    )
+    diff_parser.add_argument("memory_id", nargs="?", default=None)
+    diff_parser.add_argument("--note", dest="note_id", default=None)
+    diff_parser.add_argument("--from-version", type=int, default=None)
+    diff_parser.add_argument("--to-version", type=int, default=None)
+    diff_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    diff_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    resolve_parser = subparsers.add_parser(
+        "resolve",
+        help="Atualiza base/versão de rascunho em conflito ou destaca como relato separado.",
+    )
+    resolve_parser.add_argument("note_id")
+    resolve_parser.add_argument("--title", default=None)
+    resolve_parser.add_argument("--body", default=None)
+    resolve_parser.add_argument("--component", action="append", dest="components", default=None)
+    resolve_parser.add_argument("--task", default=None)
+    resolve_parser.add_argument("--source-ref", action="append", dest="source_refs", default=None)
+    resolve_parser.add_argument("--detach", action="store_true")
+    resolve_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    resolve_parser.add_argument("--json", action="store_true", dest="as_json")
 
     pull_parser = subparsers.add_parser(
         "pull",
@@ -313,6 +372,8 @@ def _note_to_dict(note: PrivateNoteRecord) -> dict[str, object]:
         "generation": note.generation,
         "base_rev": note.base_rev,
         "visibility": "private",
+        "target_memory_id": str(note.target_memory_id) if note.target_memory_id else None,
+        "expected_version": note.expected_version,
         "payload": note.payload.to_canonical_dict(),
         "created_at": note.created_at,
         "updated_at": note.updated_at,
@@ -336,6 +397,8 @@ def _event_to_dict(ev: SharedEventRecord) -> dict[str, object]:
         "task": ev.task,
         "branch": ev.branch,
         "commit": ev.commit,
+        "exclusive_key": ev.exclusive_key,
+        "source_refs": list(ev.source_refs),
         "purged_at": ev.purged_at,
         "created_at": ev.created_at,
     }
@@ -351,7 +414,10 @@ def _preview_to_dict(preview: SharePreview) -> dict[str, object]:
         "audience": preview.audience,
         "generation": preview.generation,
         "base_rev": preview.base_rev,
+        "kind": preview.kind.value,
         "note_id": str(preview.note_id),
+        "target_memory_id": str(preview.target_memory_id) if preview.target_memory_id else None,
+        "expected_version": preview.expected_version,
         "payload": preview.payload.to_canonical_dict(),
         "secret_findings": [
             {
@@ -365,12 +431,32 @@ def _preview_to_dict(preview: SharePreview) -> dict[str, object]:
     }
 
 
+def _delete_preview_to_dict(preview: DeletePreview) -> dict[str, object]:
+    return {
+        "server_key": preview.server_key,
+        "account_username": preview.account_username,
+        "project_id": str(preview.project_id),
+        "project_slug": preview.project_slug,
+        "project_name": preview.project_name,
+        "audience": preview.audience,
+        "generation": preview.generation,
+        "base_rev": preview.base_rev,
+        "memory_id": str(preview.memory_id),
+        "expected_version": preview.expected_version,
+        "current_title": preview.current_title,
+        "approval_digest": preview.approval_digest,
+    }
+
+
 def _print_preview(preview: SharePreview) -> None:
     print("Prévia de compartilhamento (somente leitura — nada foi enviado):")
+    print(f"  Operação: {preview.kind.value}")
     print(f"  Destino: {preview.server_key} / {preview.project_slug} ({preview.project_id})")
     print(f"  Conta: {preview.account_username}")
     print(f"  Público: {preview.audience}")
     print(f"  Geração: {preview.generation} | base_rev: {preview.base_rev}")
+    if preview.target_memory_id is not None:
+        print(f"  Alvo: {preview.target_memory_id} (esperado v{preview.expected_version})")
     print(f"  Nota privada: {preview.note_id}")
     print(f"  Tipo: {preview.payload.memory_type.value}")
     print(f"  Título: {preview.payload.title}")
@@ -379,12 +465,27 @@ def _print_preview(preview: SharePreview) -> None:
         print(f"  Componentes: {', '.join(preview.payload.components)}")
     if preview.payload.task:
         print(f"  Tarefa: {preview.payload.task}")
+    if preview.payload.exclusive_key:
+        print(f"  Chave exclusiva: {preview.payload.exclusive_key}")
+    if preview.payload.source_refs:
+        print(f"  Fontes: {', '.join(preview.payload.source_refs)}")
     if preview.secret_findings:
         print("  ALERTAS DE CREDENCIAIS:")
         for finding in preview.secret_findings:
             print(f"    - [{finding.field}] {finding.description} ({finding.rule_id})")
     print(f"  Código de confirmação: {preview.approval_digest}")
     print(f"  Para confirmar: mem share {preview.note_id} --confirm {preview.approval_digest}")
+
+
+def _print_delete_preview(preview: DeletePreview) -> None:
+    print("Prévia de remoção (somente leitura — nada foi enviado):")
+    print(f"  Destino: {preview.server_key} / {preview.project_slug} ({preview.project_id})")
+    print(f"  Memória: {preview.memory_id} (versão esperada v{preview.expected_version})")
+    print(f"  Título atual: {preview.current_title or '(sem título)'}")
+    print(f"  base_rev: {preview.base_rev}")
+    print("  Efeito: expurga o texto de todas as versões e mantém apenas o tombstone.")
+    print(f"  Código de confirmação: {preview.approval_digest}")
+    print(f"  Para confirmar: mem delete {preview.memory_id} --confirm {preview.approval_digest}")
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
@@ -599,6 +700,7 @@ def _cmd_status(args: argparse.Namespace, client_factory: ClientFactory) -> int:
                     "shared_memories_count": snap.shared_memories_count,
                     "pending_approved_count": snap.pending_approved_count,
                     "pending_sync_count": snap.pending_sync_count,
+                    "quarantined_count": snap.quarantined_count,
                     "offline_error": snap.offline_error,
                     "edit_ready": snap.edit_ready,
                     "status_label": snap.status_label,
@@ -618,7 +720,8 @@ def _cmd_status(args: argparse.Namespace, client_factory: ClientFactory) -> int:
     print(
         f"Itens: privados={snap.private_notes_count} "
         f"compartilhados={snap.shared_memories_count} "
-        f"aguardando_sync={snap.pending_sync_count}"
+        f"aguardando_sync={snap.pending_sync_count} "
+        f"quarentena={snap.quarantined_count}"
     )
     if snap.offline_error:
         print(f"Aviso: {snap.offline_error}")
@@ -627,24 +730,53 @@ def _cmd_status(args: argparse.Namespace, client_factory: ClientFactory) -> int:
 
 def _cmd_save(args: argparse.Namespace, *, default_type: str) -> int:
     memory_type = MemoryType(getattr(args, "memory_type", default_type))
-    payload = MemoryPayload(
-        memory_type=memory_type,
-        title=args.title,
-        body=args.body,
-        components=tuple(args.components or ()),
-        task=args.task,
-        branch=args.branch,
-        commit=args.commit,
+    target_memory_id = (
+        _parse_uuid(args.target_memory, field_name="target-memory") if args.target_memory else None
     )
+    expected_version: int | None = args.expected_version
+    exclusive_key: str | None = args.exclusive_key
     with LocalMemoryStore() as store:
         binding = store.resolve_binding(_parse_dir(args.workspace_dir))
-        note = store.create_private_note(binding, payload)
+        if target_memory_id is not None:
+            shared = store.get_shared_memory(binding, target_memory_id)
+            if expected_version is None:
+                if shared is None:
+                    raise NotFoundError(
+                        "memory_not_found",
+                        "Memória alvo não encontrada na cópia local. Execute `mem sync` "
+                        "ou informe --expected-version.",
+                    )
+                expected_version = shared.current_version
+            if exclusive_key is None and shared is not None:
+                exclusive_key = shared.exclusive_key
+        payload = MemoryPayload(
+            memory_type=memory_type,
+            title=args.title,
+            body=args.body,
+            components=tuple(args.components or ()),
+            task=args.task,
+            branch=args.branch,
+            commit=args.commit,
+            exclusive_key=exclusive_key,
+            source_refs=tuple(args.source_refs or ()),
+        )
+        note = store.create_private_note(
+            binding,
+            payload,
+            target_memory_id=target_memory_id,
+            expected_version=expected_version,
+        )
     if args.as_json:
         print(json.dumps(_note_to_dict(note)))
         return 0
+    suffix = (
+        f" target={note.target_memory_id}@v{note.expected_version}"
+        if note.target_memory_id is not None
+        else ""
+    )
     print(
         f"Rascunho privado salvo: {note.note_id} "
-        f"({note.payload.memory_type.value}) base_rev={note.base_rev} "
+        f"({note.payload.memory_type.value}) base_rev={note.base_rev}{suffix} "
         f"título='{note.payload.title}'"
     )
     return 0
@@ -680,11 +812,18 @@ def _cmd_private(args: argparse.Namespace) -> int:
                 return 0
             print(f"ID: {note.note_id} (privado)")
             print(f"Tipo: {note.payload.memory_type.value} | base_rev: {note.base_rev}")
+            if note.target_memory_id is not None:
+                print(f"Alvo de revisão: {note.target_memory_id} (v{note.expected_version})")
+            if note.payload.exclusive_key:
+                print(f"Chave exclusiva: {note.payload.exclusive_key}")
             print(f"Título: {note.payload.title}")
             print(f"Corpo: {note.payload.body}")
             return 0
 
         if action == "edit":
+            edit_kwargs: dict[str, object] = {}
+            if args.exclusive_key is not None:
+                edit_kwargs["exclusive_key"] = args.exclusive_key
             note = store.update_private_note(
                 binding,
                 note_id,
@@ -692,11 +831,18 @@ def _cmd_private(args: argparse.Namespace) -> int:
                 body=args.body,
                 components=args.components,
                 task=args.task,
+                source_refs=args.source_refs,
+                **edit_kwargs,  # type: ignore[arg-type]
             )
             if as_json:
                 print(json.dumps(_note_to_dict(note)))
                 return 0
             print(f"Nota privada atualizada: {note.note_id} '{note.payload.title}'")
+            return 0
+
+        if action == "delete":
+            store.delete_private_note(binding, note_id)
+            print(f"Rascunho privado removido localmente: {note_id}")
             return 0
 
     raise DomainError("unknown_action", f"Ação privada desconhecida: {action}")
@@ -743,8 +889,10 @@ def _cmd_share(args: argparse.Namespace, client_factory: ClientFactory) -> int:
         output: dict[str, object] = {
             "operation_id": str(result.operation_id),
             "memory_id": str(result.memory_id),
-            "source_note_id": str(result.source_note_id),
+            "source_note_id": str(result.source_note_id) if result.source_note_id else None,
+            "kind": result.kind.value,
             "event_rev": result.event_rev,
+            "item_version": result.item_version,
             "head_at_commit": result.head_at_commit,
             "previous_head": result.previous_head,
             "applied_rev": result.applied_rev,
@@ -763,6 +911,143 @@ def _cmd_share(args: argparse.Namespace, client_factory: ClientFactory) -> int:
         print(
             f"Sincronização concluída: applied={pull_result.applied_after} "
             f"({pull_result.events_applied} evento(s) aplicado(s))."
+        )
+    return 0
+
+
+def _cmd_delete(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    memory_id = _parse_uuid(args.memory_id, field_name="memory_id")
+    directory = _parse_dir(args.workspace_dir)
+    with LocalMemoryStore() as store:
+        preview = prepare_delete(store, memory_id=memory_id, directory=directory)
+        if args.preview:
+            if args.as_json:
+                print(json.dumps(_delete_preview_to_dict(preview)))
+            else:
+                _print_delete_preview(preview)
+            return 0
+
+        confirmed_digest = args.confirm
+        if confirmed_digest is None:
+            if not sys.stdin.isatty():
+                raise ValidationDomainError(
+                    "confirmation_required",
+                    "Remoção compartilhada requer confirmação humana explícita "
+                    "(use --preview para inspecionar e --confirm <código> para remover).",
+                )
+            _print_delete_preview(preview)
+            confirmed_digest = input("Digite o código de confirmação para remover: ").strip()
+
+        creds = load_credentials()
+        with client_factory(creds.server_url, creds.token, creds.ca_cert) as client:
+            result = publish_approved_delete(
+                store,
+                client,
+                memory_id=memory_id,
+                confirmed_digest=confirmed_digest,
+                directory=directory,
+            )
+
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "operation_id": str(result.operation_id),
+                    "memory_id": str(result.memory_id),
+                    "kind": result.kind.value,
+                    "event_rev": result.event_rev,
+                    "item_version": result.item_version,
+                    "head_at_commit": result.head_at_commit,
+                    "applied_rev": result.applied_rev,
+                    "message": result.message,
+                }
+            )
+        )
+        return 0
+    print(result.message)
+    return 0
+
+
+def _cmd_diff(args: argparse.Namespace) -> int:
+    directory = _parse_dir(args.workspace_dir)
+    with LocalMemoryStore() as store:
+        if args.note_id is not None:
+            result = compute_draft_diff(
+                store,
+                note_id=_parse_uuid(args.note_id, field_name="note_id"),
+                directory=directory,
+            )
+        elif args.memory_id is not None:
+            result = compute_version_diff(
+                store,
+                memory_id=_parse_uuid(args.memory_id, field_name="memory_id"),
+                from_version=args.from_version,
+                to_version=args.to_version,
+                directory=directory,
+            )
+        else:
+            raise ValidationDomainError(
+                "missing_diff_target",
+                "Informe <memory_id> ou --note <note_id>.",
+            )
+
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "mode": result.mode,
+                    "conflict_status": result.conflict_status,
+                    "memory_id": str(result.memory_id) if result.memory_id else None,
+                    "note_id": str(result.note_id) if result.note_id else None,
+                    "base_label": result.base_label,
+                    "left_label": result.left_label,
+                    "right_label": result.right_label,
+                    "unified_diff": result.unified_diff,
+                    "guidance": result.guidance,
+                }
+            )
+        )
+        return 0
+
+    print(f"Diff ({result.mode}) | status={result.conflict_status}")
+    if result.base_label:
+        print(f"  Base: {result.base_label}")
+    print(f"  Origem: {result.left_label}")
+    print(f"  Alvo: {result.right_label}")
+    if result.unified_diff:
+        print(result.unified_diff.rstrip("\n"))
+    print(result.guidance)
+    return 0
+
+
+def _cmd_resolve(args: argparse.Namespace) -> int:
+    note_id = _parse_uuid(args.note_id, field_name="note_id")
+    directory = _parse_dir(args.workspace_dir)
+    with LocalMemoryStore() as store:
+        note = resolve_conflict_draft(
+            store,
+            note_id=note_id,
+            directory=directory,
+            title=args.title,
+            body=args.body,
+            components=args.components,
+            task=args.task,
+            source_refs=args.source_refs,
+            detach_as_new=bool(args.detach),
+        )
+    if args.as_json:
+        print(json.dumps(_note_to_dict(note)))
+        return 0
+    if note.target_memory_id is None:
+        print(
+            f"Rascunho {note.note_id} destacado como criação independente "
+            f"(base_rev={note.base_rev}). Execute `mem share {note.note_id} --preview`."
+        )
+    else:
+        print(
+            f"Rascunho {note.note_id} atualizado para revisar {note.target_memory_id} "
+            f"(base_rev={note.base_rev}, expected_version={note.expected_version}). "
+            f"Execute `mem share {note.note_id} --preview`."
         )
     return 0
 
@@ -867,7 +1152,10 @@ def _cmd_history(args: argparse.Namespace) -> int:
         return 0
     for ev in events:
         title = ev.title if ev.title is not None else "(item removido)"
-        print(f"rev={ev.rev} actor={ev.actor_username} id={ev.memory_id} {title}")
+        print(
+            f"rev={ev.rev} kind={ev.kind} v{ev.item_version} "
+            f"actor={ev.actor_username} id={ev.memory_id} {title}"
+        )
     return 0
 
 
@@ -903,6 +1191,12 @@ def main(
             return _cmd_private(args)
         if args.command == "share":
             return _cmd_share(args, resolved_factory)
+        if args.command == "delete":
+            return _cmd_delete(args, resolved_factory)
+        if args.command == "diff":
+            return _cmd_diff(args)
+        if args.command == "resolve":
+            return _cmd_resolve(args)
         if args.command == "pull":
             return _cmd_pull(args, resolved_factory)
         if args.command == "sync":

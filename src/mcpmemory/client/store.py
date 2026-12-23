@@ -14,16 +14,22 @@ from uuid import UUID, uuid4
 
 from mcpmemory.client.credentials import resolve_config_dir
 from mcpmemory.domain.errors import ConflictError, NotFoundError, ValidationDomainError
-from mcpmemory.domain.operations import MemoryPayload, MemoryState, MemoryType, OperationKind
+from mcpmemory.domain.operations import (
+    MemoryPayload,
+    MemoryState,
+    MemoryType,
+    OperationKind,
+    normalize_exclusive_key,
+)
 
 DATA_DIR_ENV = "MEM_DATA_DIR"
 SESSION_ID_ENV = "MEM_SESSION_ID"
 LOCAL_SERVER_KEY = "local://"
 LOCAL_ACCOUNT_USERNAME = "local"
 DEFAULT_SESSION_ID = "tty-default"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
-_SCHEMA_SQL = """
+_SCHEMA_V2_SQL = """
 CREATE TABLE IF NOT EXISTS directory_bindings (
     workspace_root TEXT PRIMARY KEY,
     mode TEXT NOT NULL CHECK (mode IN ('local', 'remote')),
@@ -51,6 +57,10 @@ CREATE TABLE IF NOT EXISTS private_notes (
     task TEXT,
     branch TEXT,
     commit_sha TEXT,
+    exclusive_key TEXT,
+    source_refs_json TEXT NOT NULL DEFAULT '[]',
+    target_memory_id TEXT,
+    expected_version INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -64,12 +74,17 @@ CREATE TABLE IF NOT EXISTS outbox_operations (
     base_rev INTEGER NOT NULL CHECK (base_rev >= 0),
     kind TEXT NOT NULL,
     memory_id TEXT NOT NULL,
+    expected_version INTEGER,
     source_note_id TEXT,
-    payload_json TEXT NOT NULL,
+    payload_json TEXT,
     approval_digest TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('approved', 'published_pending_sync', 'synced')),
+    state TEXT NOT NULL CHECK (
+        state IN ('approved', 'published_pending_sync', 'synced', 'quarantined')
+    ),
     event_rev INTEGER,
     receipt_json TEXT,
+    conflict_code TEXT,
+    conflict_message TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -99,6 +114,8 @@ CREATE TABLE IF NOT EXISTS shared_events (
     task TEXT,
     branch TEXT,
     commit_sha TEXT,
+    exclusive_key TEXT,
+    source_refs_json TEXT NOT NULL DEFAULT '[]',
     purged_at TEXT,
     created_at TEXT NOT NULL,
     PRIMARY KEY (server_key, account_username, project_id, generation, rev)
@@ -121,6 +138,8 @@ CREATE TABLE IF NOT EXISTS shared_memories (
     task TEXT,
     branch TEXT,
     commit_sha TEXT,
+    exclusive_key TEXT,
+    source_refs_json TEXT NOT NULL DEFAULT '[]',
     state TEXT NOT NULL CHECK (state IN ('active', 'deleted')),
     updated_at TEXT NOT NULL,
     PRIMARY KEY (server_key, account_username, project_id, generation, memory_id)
@@ -149,6 +168,64 @@ CREATE TABLE IF NOT EXISTS session_reviews (
 );
 """
 
+_MIGRATE_V1_TO_V2_STATEMENTS: tuple[str, ...] = (
+    "ALTER TABLE private_notes ADD COLUMN exclusive_key TEXT",
+    "ALTER TABLE private_notes ADD COLUMN source_refs_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE private_notes ADD COLUMN target_memory_id TEXT",
+    "ALTER TABLE private_notes ADD COLUMN expected_version INTEGER",
+    "ALTER TABLE shared_events ADD COLUMN exclusive_key TEXT",
+    "ALTER TABLE shared_events ADD COLUMN source_refs_json TEXT NOT NULL DEFAULT '[]'",
+    "ALTER TABLE shared_memories ADD COLUMN exclusive_key TEXT",
+    "ALTER TABLE shared_memories ADD COLUMN source_refs_json TEXT NOT NULL DEFAULT '[]'",
+    """
+    CREATE TABLE outbox_operations_v2 (
+        operation_id TEXT PRIMARY KEY,
+        server_key TEXT NOT NULL,
+        account_username TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK (generation >= 1),
+        base_rev INTEGER NOT NULL CHECK (base_rev >= 0),
+        kind TEXT NOT NULL,
+        memory_id TEXT NOT NULL,
+        expected_version INTEGER,
+        source_note_id TEXT,
+        payload_json TEXT,
+        approval_digest TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (
+            state IN ('approved', 'published_pending_sync', 'synced', 'quarantined')
+        ),
+        event_rev INTEGER,
+        receipt_json TEXT,
+        conflict_code TEXT,
+        conflict_message TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    INSERT INTO outbox_operations_v2 (
+        operation_id, server_key, account_username, project_id, generation,
+        base_rev, kind, memory_id, expected_version, source_note_id, payload_json,
+        approval_digest, state, event_rev, receipt_json, conflict_code,
+        conflict_message, created_at, updated_at
+    )
+    SELECT
+        operation_id, server_key, account_username, project_id, generation,
+        base_rev, kind, memory_id, NULL, source_note_id, payload_json,
+        approval_digest, state, event_rev, receipt_json, NULL,
+        NULL, created_at, updated_at
+    FROM outbox_operations
+    """,
+    "DROP TABLE outbox_operations",
+    "ALTER TABLE outbox_operations_v2 RENAME TO outbox_operations",
+    """
+    CREATE INDEX IF NOT EXISTS idx_outbox_scope_source
+        ON outbox_operations (
+            server_key, account_username, project_id, generation, source_note_id, approval_digest
+        )
+    """,
+)
+
 
 class BindingMode(StrEnum):
     """Operating mode of a local workspace binding."""
@@ -163,6 +240,7 @@ class OutboxState(StrEnum):
     APPROVED = "approved"
     PUBLISHED_PENDING_SYNC = "published_pending_sync"
     SYNCED = "synced"
+    QUARANTINED = "quarantined"
 
 
 @dataclass(frozen=True)
@@ -207,11 +285,13 @@ class PrivateNoteRecord:
     payload: MemoryPayload
     created_at: str
     updated_at: str
+    target_memory_id: UUID | None = None
+    expected_version: int | None = None
 
 
 @dataclass(frozen=True)
 class OutboxRecord:
-    """Immutable approved snapshot queued for publication and receipt reconciliation."""
+    """Immutable approved snapshot queued for publication, receipt reconciliation or quarantine."""
 
     operation_id: UUID
     server_key: str
@@ -222,13 +302,16 @@ class OutboxRecord:
     kind: OperationKind
     memory_id: UUID
     source_note_id: UUID | None
-    payload: MemoryPayload
+    payload: MemoryPayload | None
     approval_digest: str
     state: OutboxState
     event_rev: int | None
     receipt: dict[str, Any] | None
     created_at: str
     updated_at: str
+    expected_version: int | None = None
+    conflict_code: str | None = None
+    conflict_message: str | None = None
 
 
 @dataclass(frozen=True)
@@ -253,6 +336,8 @@ class SharedEventRecord:
     commit: str | None
     purged_at: str | None
     created_at: str
+    exclusive_key: str | None = None
+    source_refs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -273,6 +358,11 @@ class SharedMemoryRecord:
     commit: str | None
     state: MemoryState
     updated_at: str
+    exclusive_key: str | None = None
+    source_refs: tuple[str, ...] = ()
+
+
+_UNSET: Any = object()
 
 
 def _utc_now_iso() -> str:
@@ -307,6 +397,15 @@ def normalize_workspace_dir(directory: Path | None = None) -> Path:
     return (directory or Path.cwd()).expanduser().resolve()
 
 
+def _parse_json_str_list(raw_json: str | None) -> tuple[str, ...]:
+    if not raw_json:
+        return ()
+    parsed = json.loads(raw_json)
+    if isinstance(parsed, list):
+        return tuple(str(item) for item in parsed)
+    return ()
+
+
 def _payload_from_columns(
     *,
     memory_type: str,
@@ -316,28 +415,32 @@ def _payload_from_columns(
     task: str | None,
     branch: str | None,
     commit_sha: str | None,
+    exclusive_key: str | None,
+    source_refs_json: str | None,
 ) -> MemoryPayload:
-    raw_components = json.loads(components_json)
-    components = (
-        tuple(str(item) for item in raw_components) if isinstance(raw_components, list) else ()
-    )
     return MemoryPayload(
         memory_type=MemoryType(memory_type),
         title=title,
         body=body,
-        components=components,
+        components=_parse_json_str_list(components_json),
         task=task,
         branch=branch,
         commit=commit_sha,
+        exclusive_key=exclusive_key,
+        source_refs=_parse_json_str_list(source_refs_json),
     )
 
 
-def _payload_from_json(payload_json: str) -> MemoryPayload:
+def _payload_from_json(payload_json: str | None) -> MemoryPayload | None:
+    if payload_json is None:
+        return None
     raw = json.loads(payload_json)
     raw_components = raw.get("components", [])
     components = (
         tuple(str(item) for item in raw_components) if isinstance(raw_components, list) else ()
     )
+    raw_refs = raw.get("source_refs", [])
+    source_refs = tuple(str(item) for item in raw_refs) if isinstance(raw_refs, list) else ()
     return MemoryPayload(
         memory_type=MemoryType(str(raw["type"])),
         title=str(raw["title"]),
@@ -346,6 +449,8 @@ def _payload_from_json(payload_json: str) -> MemoryPayload:
         task=str(raw["task"]) if raw.get("task") is not None else None,
         branch=str(raw["branch"]) if raw.get("branch") is not None else None,
         commit=str(raw["commit"]) if raw.get("commit") is not None else None,
+        exclusive_key=str(raw["exclusive_key"]) if raw.get("exclusive_key") is not None else None,
+        source_refs=source_refs,
     )
 
 
@@ -380,15 +485,26 @@ def _private_note_from_row(row: sqlite3.Row) -> PrivateNoteRecord:
             task=str(row["task"]) if row["task"] is not None else None,
             branch=str(row["branch"]) if row["branch"] is not None else None,
             commit_sha=str(row["commit_sha"]) if row["commit_sha"] is not None else None,
+            exclusive_key=str(row["exclusive_key"]) if row["exclusive_key"] is not None else None,
+            source_refs_json=str(row["source_refs_json"])
+            if row["source_refs_json"] is not None
+            else None,
         ),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        target_memory_id=UUID(str(row["target_memory_id"]))
+        if row["target_memory_id"] is not None
+        else None,
+        expected_version=int(row["expected_version"])
+        if row["expected_version"] is not None
+        else None,
     )
 
 
 def _outbox_from_row(row: sqlite3.Row) -> OutboxRecord:
     raw_receipt = row["receipt_json"]
     receipt = json.loads(str(raw_receipt)) if raw_receipt is not None else None
+    raw_payload = row["payload_json"]
     return OutboxRecord(
         operation_id=UUID(str(row["operation_id"])),
         server_key=str(row["server_key"]),
@@ -401,21 +517,24 @@ def _outbox_from_row(row: sqlite3.Row) -> OutboxRecord:
         source_note_id=UUID(str(row["source_note_id"]))
         if row["source_note_id"] is not None
         else None,
-        payload=_payload_from_json(str(row["payload_json"])),
+        payload=_payload_from_json(str(raw_payload)) if raw_payload is not None else None,
         approval_digest=str(row["approval_digest"]),
         state=OutboxState(str(row["state"])),
         event_rev=int(row["event_rev"]) if row["event_rev"] is not None else None,
         receipt=receipt if isinstance(receipt, dict) else None,
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        expected_version=int(row["expected_version"])
+        if row["expected_version"] is not None
+        else None,
+        conflict_code=str(row["conflict_code"]) if row["conflict_code"] is not None else None,
+        conflict_message=str(row["conflict_message"])
+        if row["conflict_message"] is not None
+        else None,
     )
 
 
 def _shared_event_from_row(row: sqlite3.Row) -> SharedEventRecord:
-    raw_components = json.loads(str(row["components_json"]))
-    components = (
-        tuple(str(item) for item in raw_components) if isinstance(raw_components, list) else ()
-    )
     return SharedEventRecord(
         rev=int(row["rev"]),
         generation=int(row["generation"]),
@@ -429,20 +548,20 @@ def _shared_event_from_row(row: sqlite3.Row) -> SharedEventRecord:
         memory_type=str(row["memory_type"]),
         title=str(row["title"]) if row["title"] is not None else None,
         body=str(row["body"]) if row["body"] is not None else None,
-        components=components,
+        components=_parse_json_str_list(str(row["components_json"])),
         task=str(row["task"]) if row["task"] is not None else None,
         branch=str(row["branch"]) if row["branch"] is not None else None,
         commit=str(row["commit_sha"]) if row["commit_sha"] is not None else None,
         purged_at=str(row["purged_at"]) if row["purged_at"] is not None else None,
         created_at=str(row["created_at"]),
+        exclusive_key=str(row["exclusive_key"]) if row["exclusive_key"] is not None else None,
+        source_refs=_parse_json_str_list(
+            str(row["source_refs_json"]) if row["source_refs_json"] is not None else None
+        ),
     )
 
 
 def _shared_memory_from_row(row: sqlite3.Row) -> SharedMemoryRecord:
-    raw_components = json.loads(str(row["components_json"]))
-    components = (
-        tuple(str(item) for item in raw_components) if isinstance(raw_components, list) else ()
-    )
     return SharedMemoryRecord(
         memory_id=UUID(str(row["memory_id"])),
         current_version=int(row["current_version"]),
@@ -452,30 +571,42 @@ def _shared_memory_from_row(row: sqlite3.Row) -> SharedMemoryRecord:
         memory_type=str(row["memory_type"]),
         title=str(row["title"]) if row["title"] is not None else None,
         body=str(row["body"]) if row["body"] is not None else None,
-        components=components,
+        components=_parse_json_str_list(str(row["components_json"])),
         task=str(row["task"]) if row["task"] is not None else None,
         branch=str(row["branch"]) if row["branch"] is not None else None,
         commit=str(row["commit_sha"]) if row["commit_sha"] is not None else None,
         state=MemoryState(str(row["state"])),
         updated_at=str(row["updated_at"]),
+        exclusive_key=str(row["exclusive_key"]) if row["exclusive_key"] is not None else None,
+        source_refs=_parse_json_str_list(
+            str(row["source_refs_json"]) if row["source_refs_json"] is not None else None
+        ),
     )
 
 
 def _events_match(existing: SharedEventRecord, incoming: SharedEventRecord) -> bool:
+    if (
+        existing.rev != incoming.rev
+        or existing.generation != incoming.generation
+        or existing.operation_id != incoming.operation_id
+        or existing.kind != incoming.kind
+        or existing.actor_id != incoming.actor_id
+        or existing.memory_id != incoming.memory_id
+        or existing.item_version != incoming.item_version
+        or existing.base_rev != incoming.base_rev
+        or existing.memory_type != incoming.memory_type
+    ):
+        return False
+    # If both are purged tombstones (including retroactive purges), content is intentionally null.
+    if existing.purged_at is not None and incoming.purged_at is not None:
+        return True
     return (
-        existing.rev == incoming.rev
-        and existing.generation == incoming.generation
-        and existing.operation_id == incoming.operation_id
-        and existing.kind == incoming.kind
-        and existing.actor_id == incoming.actor_id
-        and existing.memory_id == incoming.memory_id
-        and existing.item_version == incoming.item_version
-        and existing.base_rev == incoming.base_rev
-        and existing.memory_type == incoming.memory_type
+        existing.purged_at == incoming.purged_at
         and existing.title == incoming.title
         and existing.body == incoming.body
         and existing.components == incoming.components
-        and existing.purged_at == incoming.purged_at
+        and existing.exclusive_key == incoming.exclusive_key
+        and existing.source_refs == incoming.source_refs
     )
 
 
@@ -531,10 +662,14 @@ class LocalMemoryStore:
                 f"Versão de banco SQLite local não suportada: {current_version}.",
             )
         with self._transaction() as conn:
-            for statement in _SCHEMA_SQL.split(";"):
-                sql = statement.strip()
-                if sql:
-                    conn.execute(sql)
+            if current_version == 0:
+                for statement in _SCHEMA_V2_SQL.split(";"):
+                    sql = statement.strip()
+                    if sql:
+                        conn.execute(sql)
+            elif current_version == 1:
+                for statement in _MIGRATE_V1_TO_V2_STATEMENTS:
+                    conn.execute(statement.strip())
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def save_binding(
@@ -730,9 +865,17 @@ class LocalMemoryStore:
         self,
         binding: DirectoryBinding,
         payload: MemoryPayload,
+        *,
+        target_memory_id: UUID | None = None,
+        expected_version: int | None = None,
     ) -> PrivateNoteRecord:
-        """Save a strictly local draft or private note anchored at current `applied_rev`."""
+        """Save a strictly local draft or revision proposal anchored at current `applied_rev`."""
         normalized = payload.normalized()
+        if target_memory_id is not None and (expected_version is None or expected_version < 1):
+            raise ValidationDomainError(
+                "invalid_expected_version",
+                "expected_version >= 1 é obrigatório ao criar rascunho de revisão.",
+            )
         cursor = self.get_or_init_cursor(binding)
         note_id = uuid4()
         now = _utc_now_iso()
@@ -742,8 +885,9 @@ class LocalMemoryStore:
                 INSERT INTO private_notes (
                     note_id, server_key, account_username, project_id, generation,
                     base_rev, memory_type, title, body, components_json,
-                    task, branch, commit_sha, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    task, branch, commit_sha, exclusive_key, source_refs_json,
+                    target_memory_id, expected_version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     str(note_id),
@@ -759,6 +903,10 @@ class LocalMemoryStore:
                     normalized.task,
                     normalized.branch,
                     normalized.commit,
+                    normalized.exclusive_key,
+                    json.dumps(list(normalized.source_refs), ensure_ascii=False),
+                    str(target_memory_id) if target_memory_id is not None else None,
+                    expected_version,
                     now,
                     now,
                 ),
@@ -773,6 +921,8 @@ class LocalMemoryStore:
             payload=normalized,
             created_at=now,
             updated_at=now,
+            target_memory_id=target_memory_id,
+            expected_version=expected_version,
         )
 
     def list_private_notes(self, binding: DirectoryBinding) -> list[PrivateNoteRecord]:
@@ -824,9 +974,20 @@ class LocalMemoryStore:
         body: str | None = None,
         components: Sequence[str] | None = None,
         task: str | None = None,
+        exclusive_key: Any = _UNSET,
+        source_refs: Sequence[str] | None = None,
+        base_rev: int | None = None,
+        target_memory_id: Any = _UNSET,
+        expected_version: Any = _UNSET,
+        clear_target: bool = False,
     ) -> PrivateNoteRecord:
         """Edit a local private note without modifying any previously approved outbox snapshot."""
         current = self.get_private_note(binding, note_id)
+        resolved_exclusive_key = (
+            current.payload.exclusive_key
+            if exclusive_key is _UNSET
+            else normalize_exclusive_key(exclusive_key)
+        )
         updated_payload = MemoryPayload(
             memory_type=current.payload.memory_type,
             title=title if title is not None else current.payload.title,
@@ -835,21 +996,45 @@ class LocalMemoryStore:
             task=task if task is not None else current.payload.task,
             branch=current.payload.branch,
             commit=current.payload.commit,
+            exclusive_key=resolved_exclusive_key,
+            source_refs=(
+                tuple(source_refs) if source_refs is not None else current.payload.source_refs
+            ),
         ).normalized()
+
+        resolved_base_rev = base_rev if base_rev is not None else current.base_rev
+        if clear_target:
+            resolved_target: UUID | None = None
+            resolved_expected: int | None = None
+        else:
+            resolved_target = (
+                current.target_memory_id if target_memory_id is _UNSET else target_memory_id
+            )
+            resolved_expected = (
+                current.expected_version if expected_version is _UNSET else expected_version
+            )
+
         now = _utc_now_iso()
         with self._transaction() as conn:
             conn.execute(
                 """
                 UPDATE private_notes
-                SET title = ?, body = ?, components_json = ?, task = ?, updated_at = ?
+                SET base_rev = ?, title = ?, body = ?, components_json = ?, task = ?,
+                    exclusive_key = ?, source_refs_json = ?,
+                    target_memory_id = ?, expected_version = ?, updated_at = ?
                 WHERE note_id = ? AND server_key = ? AND account_username = ?
                     AND project_id = ? AND generation = ?
                 """,
                 (
+                    resolved_base_rev,
                     updated_payload.title,
                     updated_payload.body,
                     json.dumps(list(updated_payload.components), ensure_ascii=False),
                     updated_payload.task,
+                    updated_payload.exclusive_key,
+                    json.dumps(list(updated_payload.source_refs), ensure_ascii=False),
+                    str(resolved_target) if resolved_target is not None else None,
+                    resolved_expected,
                     now,
                     str(note_id),
                     binding.server_key,
@@ -864,66 +1049,123 @@ class LocalMemoryStore:
             account_username=current.account_username,
             project_id=current.project_id,
             generation=current.generation,
-            base_rev=current.base_rev,
+            base_rev=resolved_base_rev,
             payload=updated_payload,
             created_at=current.created_at,
             updated_at=now,
+            target_memory_id=resolved_target,
+            expected_version=resolved_expected,
         )
+
+    def delete_private_note(self, binding: DirectoryBinding, note_id: UUID) -> None:
+        """Delete a strictly local private draft without affecting shared memories."""
+        self.get_private_note(binding, note_id)
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                DELETE FROM private_notes
+                WHERE note_id = ? AND server_key = ? AND account_username = ?
+                    AND project_id = ? AND generation = ?
+                """,
+                (
+                    str(note_id),
+                    binding.server_key,
+                    binding.account_username,
+                    str(binding.project_id),
+                    binding.generation,
+                ),
+            )
 
     def get_or_create_approved_outbox(
         self,
         binding: DirectoryBinding,
         *,
-        source_note_id: UUID,
+        source_note_id: UUID | None,
         base_rev: int,
-        payload: MemoryPayload,
+        payload: MemoryPayload | None,
         approval_digest: str,
+        kind: OperationKind = OperationKind.CREATE,
+        memory_id: UUID | None = None,
+        expected_version: int | None = None,
     ) -> OutboxRecord:
         """Persist an immutable approved snapshot copy, reusing pending retry entries."""
-        normalized = payload.normalized()
-        payload_json = json.dumps(
-            normalized.to_canonical_dict(),
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        )
+        normalized: MemoryPayload | None = None
+        payload_json: str | None = None
+        if payload is not None:
+            normalized = payload.normalized()
+            payload_json = json.dumps(
+                normalized.to_canonical_dict(),
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+            )
         now = _utc_now_iso()
         with self._transaction() as conn:
-            existing = conn.execute(
-                """
-                SELECT * FROM outbox_operations
-                WHERE server_key = ? AND account_username = ? AND project_id = ?
-                    AND generation = ? AND source_note_id = ? AND approval_digest = ?
-                ORDER BY created_at DESC
-                LIMIT 1
-                """,
-                (
-                    binding.server_key,
-                    binding.account_username,
-                    str(binding.project_id),
-                    binding.generation,
-                    str(source_note_id),
-                    approval_digest,
-                ),
-            ).fetchone()
+            if source_note_id is not None:
+                existing = conn.execute(
+                    """
+                    SELECT * FROM outbox_operations
+                    WHERE server_key = ? AND account_username = ? AND project_id = ?
+                        AND generation = ? AND source_note_id = ? AND approval_digest = ?
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """,
+                    (
+                        binding.server_key,
+                        binding.account_username,
+                        str(binding.project_id),
+                        binding.generation,
+                        str(source_note_id),
+                        approval_digest,
+                    ),
+                ).fetchone()
+            else:
+                existing = conn.execute(
+                    """
+                    SELECT * FROM outbox_operations
+                    WHERE server_key = ? AND account_username = ? AND project_id = ?
+                        AND generation = ? AND kind = ? AND memory_id = ? AND approval_digest = ?
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                    """,
+                    (
+                        binding.server_key,
+                        binding.account_username,
+                        str(binding.project_id),
+                        binding.generation,
+                        kind.value,
+                        str(memory_id) if memory_id is not None else "",
+                        approval_digest,
+                    ),
+                ).fetchone()
+
             if existing is not None:
                 record = _outbox_from_row(existing)
                 if record.state is OutboxState.APPROVED:
                     return record
+                if record.state in {OutboxState.PUBLISHED_PENDING_SYNC, OutboxState.SYNCED}:
+                    raise ConflictError(
+                        "already_shared",
+                        "Esta operação exata já foi publicada no projeto.",
+                    )
+                # Quarantined entry: fall through to create a new operation_id only when
+                # resolved (different digest); same digest must stay blocked until resolved.
                 raise ConflictError(
-                    "already_shared",
-                    "Esta versão exata da nota já foi publicada no projeto.",
+                    "operation_quarantined",
+                    f"Esta operação está em quarentena ({record.conflict_code}). "
+                    "Sincronize e resolva o conflito com `mem diff` / `mem resolve`.",
                 )
 
             operation_id = uuid4()
-            memory_id = uuid4()
+            target_memory_id = memory_id if memory_id is not None else uuid4()
             conn.execute(
                 """
                 INSERT INTO outbox_operations (
                     operation_id, server_key, account_username, project_id, generation,
-                    base_rev, kind, memory_id, source_note_id, payload_json,
-                    approval_digest, state, event_rev, receipt_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)
+                    base_rev, kind, memory_id, expected_version, source_note_id,
+                    payload_json, approval_digest, state, event_rev, receipt_json,
+                    conflict_code, conflict_message, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, ?, ?)
                 """,
                 (
                     str(operation_id),
@@ -932,9 +1174,10 @@ class LocalMemoryStore:
                     str(binding.project_id),
                     binding.generation,
                     base_rev,
-                    OperationKind.CREATE.value,
-                    str(memory_id),
-                    str(source_note_id),
+                    kind.value,
+                    str(target_memory_id),
+                    expected_version,
+                    str(source_note_id) if source_note_id is not None else None,
                     payload_json,
                     approval_digest,
                     OutboxState.APPROVED.value,
@@ -949,8 +1192,8 @@ class LocalMemoryStore:
             project_id=binding.project_id,
             generation=binding.generation,
             base_rev=base_rev,
-            kind=OperationKind.CREATE,
-            memory_id=memory_id,
+            kind=kind,
+            memory_id=target_memory_id,
             source_note_id=source_note_id,
             payload=normalized,
             approval_digest=approval_digest,
@@ -959,6 +1202,7 @@ class LocalMemoryStore:
             receipt=None,
             created_at=now,
             updated_at=now,
+            expected_version=expected_version,
         )
 
     def record_publication_receipt(
@@ -1014,6 +1258,44 @@ class LocalMemoryStore:
             raise NotFoundError("outbox_entry_not_found", "Operação não encontrada na fila local.")
         return _outbox_from_row(row)
 
+    def mark_outbox_quarantined(
+        self,
+        binding: DirectoryBinding,
+        *,
+        operation_id: UUID,
+        conflict_code: str,
+        conflict_message: str,
+    ) -> OutboxRecord:
+        """Quarantine a rejected operation while keeping local private drafts untouched."""
+        now = _utc_now_iso()
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                UPDATE outbox_operations
+                SET state = ?, conflict_code = ?, conflict_message = ?, updated_at = ?
+                WHERE operation_id = ? AND server_key = ? AND account_username = ?
+                    AND project_id = ? AND generation = ?
+                """,
+                (
+                    OutboxState.QUARANTINED.value,
+                    conflict_code,
+                    conflict_message,
+                    now,
+                    str(operation_id),
+                    binding.server_key,
+                    binding.account_username,
+                    str(binding.project_id),
+                    binding.generation,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM outbox_operations WHERE operation_id = ?",
+                (str(operation_id),),
+            ).fetchone()
+        if row is None:
+            raise NotFoundError("outbox_entry_not_found", "Operação não encontrada na fila local.")
+        return _outbox_from_row(row)
+
     def list_outbox(
         self,
         binding: DirectoryBinding,
@@ -1045,7 +1327,7 @@ class LocalMemoryStore:
         binding: DirectoryBinding,
         events: Sequence[SharedEventRecord],
     ) -> tuple[int, list[SharedEventRecord]]:
-        """Atomically apply a contiguous event page, updating cursor and reconciling outbox."""
+        """Atomically apply a contiguous event page, updating cursor and purging tombstones."""
         now = _utc_now_iso()
         newly_applied: list[SharedEventRecord] = []
         with self._transaction() as conn:
@@ -1110,15 +1392,24 @@ class LocalMemoryStore:
                         f"{working_applied + 1}, recebido {ev.rev}.",
                     )
 
-                components_json = json.dumps(list(ev.components), ensure_ascii=False)
+                is_deleted = ev.kind == OperationKind.DELETE.value or ev.purged_at is not None
+                purged_marker = (ev.purged_at or ev.created_at) if is_deleted else None
+                components_json = (
+                    "[]" if is_deleted else json.dumps(list(ev.components), ensure_ascii=False)
+                )
+                source_refs_json = (
+                    "[]" if is_deleted else json.dumps(list(ev.source_refs), ensure_ascii=False)
+                )
+
                 conn.execute(
                     """
                     INSERT INTO shared_events (
                         server_key, account_username, project_id, generation, rev,
                         operation_id, kind, actor_id, actor_username, memory_id,
                         item_version, base_rev, memory_type, title, body,
-                        components_json, task, branch, commit_sha, purged_at, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        components_json, task, branch, commit_sha,
+                        exclusive_key, source_refs_json, purged_at, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         binding.server_key,
@@ -1134,26 +1425,55 @@ class LocalMemoryStore:
                         ev.item_version,
                         ev.base_rev,
                         ev.memory_type,
-                        ev.title,
-                        ev.body,
+                        None if is_deleted else ev.title,
+                        None if is_deleted else ev.body,
                         components_json,
-                        ev.task,
-                        ev.branch,
-                        ev.commit,
-                        ev.purged_at,
+                        None if is_deleted else ev.task,
+                        None if is_deleted else ev.branch,
+                        None if is_deleted else ev.commit,
+                        None if is_deleted else ev.exclusive_key,
+                        source_refs_json,
+                        purged_marker,
                         ev.created_at,
                     ),
                 )
 
-                state = MemoryState.DELETED if ev.purged_at is not None else MemoryState.ACTIVE
+                if is_deleted:
+                    # Retroactively purge content from ALL earlier local event rows for this item.
+                    conn.execute(
+                        """
+                        UPDATE shared_events
+                        SET title = NULL,
+                            body = NULL,
+                            components_json = '[]',
+                            task = NULL,
+                            branch = NULL,
+                            commit_sha = NULL,
+                            exclusive_key = NULL,
+                            source_refs_json = '[]',
+                            purged_at = COALESCE(purged_at, ?)
+                        WHERE server_key = ? AND account_username = ?
+                            AND project_id = ? AND generation = ? AND memory_id = ?
+                        """,
+                        (
+                            purged_marker,
+                            binding.server_key,
+                            binding.account_username,
+                            str(binding.project_id),
+                            binding.generation,
+                            str(ev.memory_id),
+                        ),
+                    )
+
+                state = MemoryState.DELETED if is_deleted else MemoryState.ACTIVE
                 conn.execute(
                     """
                     INSERT INTO shared_memories (
                         server_key, account_username, project_id, generation, memory_id,
                         current_version, event_rev, author_id, author_username,
                         memory_type, title, body, components_json, task, branch,
-                        commit_sha, state, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        commit_sha, exclusive_key, source_refs_json, state, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(
                         server_key, account_username, project_id, generation, memory_id
                     ) DO UPDATE SET
@@ -1168,6 +1488,8 @@ class LocalMemoryStore:
                         task = excluded.task,
                         branch = excluded.branch,
                         commit_sha = excluded.commit_sha,
+                        exclusive_key = excluded.exclusive_key,
+                        source_refs_json = excluded.source_refs_json,
                         state = excluded.state,
                         updated_at = excluded.updated_at
                     """,
@@ -1182,12 +1504,14 @@ class LocalMemoryStore:
                         str(ev.actor_id),
                         ev.actor_username,
                         ev.memory_type,
-                        ev.title,
-                        ev.body,
+                        None if is_deleted else ev.title,
+                        None if is_deleted else ev.body,
                         components_json,
-                        ev.task,
-                        ev.branch,
-                        ev.commit,
+                        None if is_deleted else ev.task,
+                        None if is_deleted else ev.branch,
+                        None if is_deleted else ev.commit,
+                        None if is_deleted else ev.exclusive_key,
+                        source_refs_json,
                         state.value,
                         ev.created_at,
                     ),
@@ -1279,6 +1603,29 @@ class LocalMemoryStore:
             ).fetchall()
         return [_shared_event_from_row(row) for row in rows]
 
+    def list_memory_events(
+        self,
+        binding: DirectoryBinding,
+        memory_id: UUID,
+    ) -> list[SharedEventRecord]:
+        """List all locally persisted events for a single memory ordered by version/revision."""
+        rows = self._conn.execute(
+            """
+            SELECT * FROM shared_events
+            WHERE server_key = ? AND account_username = ? AND project_id = ?
+                AND generation = ? AND memory_id = ?
+            ORDER BY item_version ASC, rev ASC
+            """,
+            (
+                binding.server_key,
+                binding.account_username,
+                str(binding.project_id),
+                binding.generation,
+                str(memory_id),
+            ),
+        ).fetchall()
+        return [_shared_event_from_row(row) for row in rows]
+
     def list_shared_memories(self, binding: DirectoryBinding) -> list[SharedMemoryRecord]:
         """List materialized shared memory projections ordered by revision and ID."""
         rows = self._conn.execute(
@@ -1295,6 +1642,54 @@ class LocalMemoryStore:
             ),
         ).fetchall()
         return [_shared_memory_from_row(row) for row in rows]
+
+    def get_shared_memory(
+        self,
+        binding: DirectoryBinding,
+        memory_id: UUID,
+    ) -> SharedMemoryRecord | None:
+        """Fetch a single shared memory projection from local SQLite, if present."""
+        row = self._conn.execute(
+            """
+            SELECT * FROM shared_memories
+            WHERE server_key = ? AND account_username = ? AND project_id = ?
+                AND generation = ? AND memory_id = ?
+            """,
+            (
+                binding.server_key,
+                binding.account_username,
+                str(binding.project_id),
+                binding.generation,
+                str(memory_id),
+            ),
+        ).fetchone()
+        return _shared_memory_from_row(row) if row is not None else None
+
+    def find_active_memory_by_exclusive_key(
+        self,
+        binding: DirectoryBinding,
+        exclusive_key: str,
+    ) -> SharedMemoryRecord | None:
+        """Locate the active shared memory occupying `exclusive_key`, if any."""
+        normalized = normalize_exclusive_key(exclusive_key)
+        if normalized is None:
+            return None
+        row = self._conn.execute(
+            """
+            SELECT * FROM shared_memories
+            WHERE server_key = ? AND account_username = ? AND project_id = ?
+                AND generation = ? AND state = 'active' AND exclusive_key = ?
+            LIMIT 1
+            """,
+            (
+                binding.server_key,
+                binding.account_username,
+                str(binding.project_id),
+                binding.generation,
+                normalized,
+            ),
+        ).fetchone()
+        return _shared_memory_from_row(row) if row is not None else None
 
     def get_session_reviewed_rev(
         self,

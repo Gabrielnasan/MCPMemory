@@ -164,6 +164,13 @@ class MemoryApiClient:
             raise DomainError("invalid_response", "Resposta inesperada de /status.")
         return data
 
+    def get_memory(self, project_id: UUID, memory_id: UUID) -> dict[str, Any]:
+        """Fetch the current projection of a single memory visible to the caller."""
+        data = self._request_json("GET", f"/v1/projects/{project_id}/memories/{memory_id}")
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada de /memories/{id}.")
+        return data
+
     def submit_operation(
         self,
         project_id: UUID,
