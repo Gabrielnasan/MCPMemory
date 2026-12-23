@@ -300,6 +300,8 @@ def test_t01_full_e2e_two_sqlite_clients_and_postgres(
                     payload=prev_b.payload,
                     approval_digest=prev_b.approval_digest,
                 )
+                assert op_a.payload is not None
+                assert op_b.payload is not None
                 body_a = {
                     "operation_id": str(op_a.operation_id),
                     "generation": 1,

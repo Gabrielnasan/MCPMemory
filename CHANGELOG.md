@@ -8,7 +8,13 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ### Adicionado
 
-- **F03 (`feat/client-sync`):**
+- **F04 (`feat/conflict-resolution`):**
+  - Domínio estendido com `OperationKind.UPDATE` e `OperationKind.DELETE`, `exclusive_key` normalizada, `source_refs` de proveniência e projeção `MemoryDetail`.
+  - Migração Alembic `0004_versioning_and_tombstones` adicionando `exclusive_key`, `source_refs` e índice único parcial `uq_memories_active_exclusive_key`.
+  - API e repositório PostgreSQL com revisões e remoções condicionais (`409 stale_base`, `409 version_conflict`, `409 key_conflict`, `409 item_deleted`, `403 forbidden_not_author`), tombstones com expurgo retroativo de todas as versões e endpoint `GET /v1/projects/{id}/memories/{memory_id}`.
+  - Migração automática do SQLite local de `v1` para `v2`, quarentena local preservando rascunhos privados, expurgo local retroativo em tombstones e comandos CLI `mem diff`, `mem resolve` (incluindo `--detach`), `mem delete` e `mem private delete`.
+  - Testes unitários e de integração com barreira concorrente cobrindo **T04**, variações de **T03** (`update`/`delete`) e **T15 (parcial)**.
+- **F03 (`feat/client-sync`, PR #7):**
   - Armazenamento local nativo em SQLite (`src/mcpmemory/client/store.py`) com WAL, transações `BEGIN IMMEDIATE` e separação estrita entre `directory_bindings`, `private_notes`, `outbox_operations`, `shared_events`, `shared_memories`, `sync_cursors` e `session_reviews`.
   - Scanner local de possíveis credenciais (`src/mcpmemory/client/secret_scanner.py`) executado antes do compartilhamento sem ecoar o valor detectado.
   - Serviço de sincronização incremental (`src/mcpmemory/client/sync_service.py`) garantindo que recibo nunca avança `applied_rev`, download em ordem contígua por página (`T05`), rechecagem de novas revisões ao fim do ciclo (`T06`), cópia aprovada imutável (`T10`) e confirmação de revisão por sessão.

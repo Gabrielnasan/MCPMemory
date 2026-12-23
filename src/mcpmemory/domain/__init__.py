@@ -20,6 +20,7 @@ from mcpmemory.domain.models import (
     validate_username,
 )
 from mcpmemory.domain.operations import (
+    MemoryDetail,
     MemoryEvent,
     MemoryPayload,
     MemoryState,
@@ -29,6 +30,7 @@ from mcpmemory.domain.operations import (
     ProjectSyncStatus,
     SubmitOperationCommand,
     compute_operation_fingerprint,
+    normalize_exclusive_key,
 )
 from mcpmemory.domain.tokens import (
     TOKEN_PREFIX,
@@ -44,6 +46,7 @@ __all__ = [
     "ConflictError",
     "DomainError",
     "GeneratedToken",
+    "MemoryDetail",
     "MemoryEvent",
     "MemoryPayload",
     "MemoryState",
@@ -64,6 +67,7 @@ __all__ = [
     "compute_operation_fingerprint",
     "generate_personal_access_token",
     "hash_personal_access_token",
+    "normalize_exclusive_key",
     "validate_slug",
     "validate_username",
 ]
