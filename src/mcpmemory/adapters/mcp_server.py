@@ -34,6 +34,7 @@ from mcpmemory.client.sync_service import (
 )
 from mcpmemory.domain.errors import DomainError, NotFoundError, ValidationDomainError
 from mcpmemory.domain.operations import MemoryPayload, MemoryState, MemoryType
+from mcpmemory.graph.sqlite_queries import get_local_impact, get_local_relations
 
 ClientFactory = Callable[[str, str, str | None], MemoryApiClient]
 
@@ -638,46 +639,100 @@ class McpMemoryServer:
                 )
 
             if name == "get_relations":
-                binding = store.resolve_binding(self._workspace_dir)
-                cursor = store.get_or_init_cursor(binding)
                 mid = _parse_uuid_arg(arguments.get("memory_id"), field_name="memory_id")
-                shared = store.get_shared_memory(binding, mid)
-                if shared is None or shared.state is MemoryState.DELETED:
-                    raise NotFoundError(
-                        "memory_not_found",
-                        f"Memória ativa não encontrada neste projeto: {mid}.",
-                    )
-                return {
-                    "project_id": str(binding.project_id),
-                    "generation": binding.generation,
-                    "memory_id": str(mid),
-                    "direction": str(arguments.get("direction", "both")),
-                    "relation_type": _opt_str_arg(arguments.get("relation_type")),
-                    "applied_rev": cursor.applied_rev,
-                    "relations": [],
-                    "message": "nenhuma dependência registrada",
-                }
+                direction = str(arguments.get("direction", "both"))
+                rel_type = _opt_str_arg(arguments.get("relation_type"))
+                pid, gen, applied_rev, relations = get_local_relations(
+                    store,
+                    memory_id=mid,
+                    direction=direction,
+                    relation_type=rel_type,
+                    directory=self._workspace_dir,
+                )
+                msg = (
+                    "nenhuma dependência registrada"
+                    if not relations
+                    else f"{len(relations)} vínculo(s) confirmado(s)."
+                )
+                return wrap_untrusted_memory(
+                    {
+                        "project_id": str(pid),
+                        "generation": gen,
+                        "memory_id": str(mid),
+                        "direction": direction,
+                        "relation_type": rel_type.upper() if rel_type else None,
+                        "applied_rev": applied_rev,
+                        "relations": [
+                            {
+                                "relation_id": str(r.relation_id),
+                                "current_version": r.current_version,
+                                "source_id": str(r.source_id),
+                                "source_version": r.source_version,
+                                "source_title": r.source_title,
+                                "source_type": r.source_type,
+                                "relation_type": r.relation_type.value,
+                                "target_id": str(r.target_id),
+                                "target_version": r.target_version,
+                                "target_title": r.target_title,
+                                "target_type": r.target_type,
+                                "evidence": r.evidence,
+                                "author_username": r.author_username,
+                                "event_rev": r.event_rev,
+                                "state": r.state.value,
+                            }
+                            for r in relations
+                        ],
+                        "message": msg,
+                    }
+                )
 
             if name == "get_impact":
-                binding = store.resolve_binding(self._workspace_dir)
-                cursor = store.get_or_init_cursor(binding)
                 mid = _parse_uuid_arg(arguments.get("memory_id"), field_name="memory_id")
-                shared = store.get_shared_memory(binding, mid)
-                if shared is None or shared.state is MemoryState.DELETED:
-                    raise NotFoundError(
-                        "memory_not_found",
-                        f"Memória ativa não encontrada neste projeto: {mid}.",
-                    )
-                return {
-                    "project_id": str(binding.project_id),
-                    "generation": binding.generation,
-                    "memory_id": str(mid),
-                    "max_hops": 2,
-                    "applied_rev": cursor.applied_rev,
-                    "truncated": False,
-                    "impacted": [],
-                    "message": "nenhuma dependência registrada",
-                }
+                impact = get_local_impact(
+                    store,
+                    memory_id=mid,
+                    directory=self._workspace_dir,
+                )
+                return wrap_untrusted_memory(
+                    {
+                        "project_id": str(impact.project_id),
+                        "generation": impact.generation,
+                        "memory_id": str(impact.root_memory_id),
+                        "max_hops": impact.max_hops,
+                        "applied_rev": impact.applied_rev,
+                        "truncated": impact.truncated,
+                        "impacted": [
+                            {
+                                "memory_id": str(node.memory_id),
+                                "title": node.title,
+                                "type": node.memory_type,
+                                "current_version": node.current_version,
+                                "min_hops": node.min_hops,
+                                "paths": [
+                                    {
+                                        "steps": [
+                                            {
+                                                "relation_id": str(s.relation_id),
+                                                "relation_type": s.relation_type.value,
+                                                "from_id": str(s.from_id),
+                                                "to_id": str(s.to_id),
+                                                "to_title": s.to_title,
+                                                "to_type": s.to_type,
+                                                "to_version": s.to_version,
+                                                "evidence": s.evidence,
+                                                "event_rev": s.event_rev,
+                                            }
+                                            for s in p.steps
+                                        ]
+                                    }
+                                    for p in node.paths
+                                ],
+                            }
+                            for node in impact.impacted
+                        ],
+                        "message": impact.message,
+                    }
+                )
 
             if name == "save_draft":
                 binding = store.resolve_binding(self._workspace_dir)

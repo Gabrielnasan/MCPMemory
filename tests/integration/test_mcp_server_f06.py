@@ -255,12 +255,14 @@ def test_mcp_t07_t08_t17_contract_and_deleted_exclusion(
             # T17 MCP explicit-graph contract without AI/embeddings
             is_err, rels = _mcp_call(mcp_s1, "get_relations", {"memory_id": mem_id})
             assert not is_err
-            assert rels["relations"] == []
-            assert rels["message"] == "nenhuma dependência registrada"
+            assert rels["trust_boundary"] == TRUST_BOUNDARY_TAG
+            assert rels["data"]["relations"] == []  # type: ignore[index]
+            assert rels["data"]["message"] == "nenhuma dependência registrada"  # type: ignore[index]
             is_err, impact = _mcp_call(mcp_s1, "get_impact", {"memory_id": mem_id})
             assert not is_err
-            assert impact["max_hops"] == 2
-            assert impact["impacted"] == []
+            assert impact["trust_boundary"] == TRUST_BOUNDARY_TAG
+            assert impact["data"]["max_hops"] == 2  # type: ignore[index]
+            assert impact["data"]["impacted"] == []  # type: ignore[index]
             is_err, missing_rel = _mcp_call(
                 mcp_s1, "get_relations", {"memory_id": str(uuid.uuid4())}
             )

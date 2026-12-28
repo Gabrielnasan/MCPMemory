@@ -247,3 +247,38 @@ class MemoryApiClient:
         if not isinstance(data, dict):
             raise DomainError("invalid_response", "Resposta inesperada de /search.")
         return data
+
+    def get_relations(
+        self,
+        project_id: UUID,
+        memory_id: UUID,
+        *,
+        direction: str = "both",
+        relation_type: str | None = None,
+    ) -> dict[str, Any]:
+        """Fetch confirmed explicit relations touching a memory from the remote server."""
+        params: dict[str, str] = {"direction": direction}
+        if relation_type:
+            params["type"] = relation_type
+        data = self._request_json(
+            "GET",
+            f"/v1/projects/{project_id}/memories/{memory_id}/relations",
+            params=params,
+        )
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada de /relations.")
+        return data
+
+    def get_impact(
+        self,
+        project_id: UUID,
+        memory_id: UUID,
+    ) -> dict[str, Any]:
+        """Fetch bounded 2-hop inverse impact analysis from the remote server."""
+        data = self._request_json(
+            "GET",
+            f"/v1/projects/{project_id}/memories/{memory_id}/impact",
+        )
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada de /impact.")
+        return data

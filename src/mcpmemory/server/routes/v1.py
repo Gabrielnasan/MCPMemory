@@ -8,9 +8,11 @@ from sqlalchemy import Engine
 
 from mcpmemory.domain.models import AuthenticatedPrincipal, Project, ProjectMember
 from mcpmemory.domain.operations import MemoryPayload, SubmitOperationCommand
+from mcpmemory.graph.models import RelationPayload
 from mcpmemory.retrieval.text_search import SearchFilters
 from mcpmemory.server.auth import get_current_principal
 from mcpmemory.server.db import user_transaction
+from mcpmemory.server.repositories import graph as graph_repo
 from mcpmemory.server.repositories import operations as operations_repo
 from mcpmemory.server.repositories import projects as projects_repo
 from mcpmemory.server.repositories import search as search_repo
@@ -18,6 +20,10 @@ from mcpmemory.server.schemas import (
     CreateProjectRequest,
     EventPageResponse,
     EventPayloadResponse,
+    ImpactedNodeResponse,
+    ImpactPathResponse,
+    ImpactResponse,
+    ImpactStepResponse,
     MemoryDetailResponse,
     MemoryEventResponse,
     MeResponse,
@@ -25,6 +31,9 @@ from mcpmemory.server.schemas import (
     ProjectMemberResponse,
     ProjectResponse,
     ProjectStatusResponse,
+    RelationPayloadSchema,
+    RelationResponse,
+    RelationsListResponse,
     SearchHitResponse,
     SearchResponse,
     SubmitOperationRequest,
@@ -197,6 +206,18 @@ def submit_operation(
 ) -> OperationReceiptResponse:
     op_payload: MemoryPayload | None = None
     if payload.payload is not None:
+        rel_payload = (
+            RelationPayload(
+                source_id=payload.payload.relation.source_id,
+                source_version=payload.payload.relation.source_version,
+                relation_type=payload.payload.relation.relation_type,
+                target_id=payload.payload.relation.target_id,
+                target_version=payload.payload.relation.target_version,
+                evidence=payload.payload.relation.evidence,
+            )
+            if payload.payload.relation is not None
+            else None
+        )
         op_payload = MemoryPayload(
             memory_type=payload.payload.type,
             title=payload.payload.title,
@@ -207,6 +228,7 @@ def submit_operation(
             commit=payload.payload.commit,
             exclusive_key=payload.payload.exclusive_key,
             source_refs=tuple(payload.payload.source_refs),
+            relation=rel_payload,
         )
     command = SubmitOperationCommand(
         operation_id=payload.operation_id,
@@ -272,9 +294,135 @@ def get_memory(
         branch=detail.branch,
         commit=detail.commit,
         source_refs=list(detail.source_refs),
+        relation=(
+            RelationPayloadSchema(
+                source_id=detail.relation.source_id,
+                source_version=detail.relation.source_version,
+                relation_type=detail.relation.relation_type,
+                target_id=detail.relation.target_id,
+                target_version=detail.relation.target_version,
+                evidence=detail.relation.evidence,
+            )
+            if detail.relation is not None
+            else None
+        ),
         purged_at=detail.purged_at,
         created_at=detail.created_at,
         updated_at=detail.updated_at,
+    )
+
+
+@router.get(
+    "/projects/{project_id}/memories/{memory_id}/relations",
+    response_model=RelationsListResponse,
+)
+def get_memory_relations(
+    project_id: UUID,
+    memory_id: UUID,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+    direction: Annotated[str, Query()] = "both",
+    relation_type: Annotated[str | None, Query(alias="type")] = None,
+) -> RelationsListResponse:
+    with user_transaction(engine, principal.user_id) as connection:
+        gen, head_rev, relations = graph_repo.get_relations(
+            connection,
+            user_id=principal.user_id,
+            project_id=project_id,
+            memory_id=memory_id,
+            direction=direction,
+            relation_type=relation_type,
+        )
+    msg = (
+        "nenhuma dependência registrada"
+        if not relations
+        else f"{len(relations)} vínculo(s) confirmado(s)."
+    )
+    return RelationsListResponse(
+        project_id=project_id,
+        generation=gen,
+        memory_id=memory_id,
+        direction=direction,
+        relation_type=relation_type.upper() if relation_type else None,
+        applied_rev=head_rev,
+        relations=[
+            RelationResponse(
+                relation_id=r.relation_id,
+                current_version=r.current_version,
+                source_id=r.source_id,
+                source_version=r.source_version,
+                source_title=r.source_title,
+                source_type=r.source_type,
+                relation_type=r.relation_type.value,
+                target_id=r.target_id,
+                target_version=r.target_version,
+                target_title=r.target_title,
+                target_type=r.target_type,
+                evidence=r.evidence,
+                author_username=r.author_username,
+                event_rev=r.event_rev,
+                state=r.state.value,
+            )
+            for r in relations
+        ],
+        message=msg,
+    )
+
+
+@router.get(
+    "/projects/{project_id}/memories/{memory_id}/impact",
+    response_model=ImpactResponse,
+)
+def get_memory_impact(
+    project_id: UUID,
+    memory_id: UUID,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> ImpactResponse:
+    with user_transaction(engine, principal.user_id) as connection:
+        result = graph_repo.get_impact(
+            connection,
+            user_id=principal.user_id,
+            project_id=project_id,
+            memory_id=memory_id,
+        )
+    return ImpactResponse(
+        project_id=result.project_id,
+        generation=result.generation,
+        memory_id=result.root_memory_id,
+        max_hops=result.max_hops,
+        applied_rev=result.applied_rev,
+        truncated=result.truncated,
+        impacted=[
+            ImpactedNodeResponse(
+                memory_id=node.memory_id,
+                title=node.title,
+                type=node.memory_type,
+                current_version=node.current_version,
+                min_hops=node.min_hops,
+                paths=[
+                    ImpactPathResponse(
+                        steps=[
+                            ImpactStepResponse(
+                                relation_id=s.relation_id,
+                                relation_type=s.relation_type.value,
+                                from_id=s.from_id,
+                                to_id=s.to_id,
+                                to_title=s.to_title,
+                                to_type=s.to_type,
+                                to_version=s.to_version,
+                                evidence=s.evidence,
+                                event_rev=s.event_rev,
+                            )
+                            for s in p.steps
+                        ]
+                    )
+                    for p in node.paths
+                ],
+            )
+            for node in result.impacted
+        ],
+        message=result.message,
     )
 
 
@@ -392,6 +540,18 @@ def list_events(
                     commit=event.commit,
                     exclusive_key=event.exclusive_key,
                     source_refs=list(event.source_refs),
+                    relation=(
+                        RelationPayloadSchema(
+                            source_id=event.relation.source_id,
+                            source_version=event.relation.source_version,
+                            relation_type=event.relation.relation_type,
+                            target_id=event.relation.target_id,
+                            target_version=event.relation.target_version,
+                            evidence=event.relation.evidence,
+                        )
+                        if event.relation is not None
+                        else None
+                    ),
                 ),
             )
             for event in events
