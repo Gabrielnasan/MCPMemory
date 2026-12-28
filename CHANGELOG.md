@@ -8,7 +8,12 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ### Adicionado
 
-- **F06 (`feat/mcp-server`):**
+- **F07 (`feat/agent-integrations`):**
+  - Skills nativas para **Claude Code** (`.claude/skills/mem/SKILL.md` com `$ARGUMENTS`) e **Codex** (`.agents/skills/mem/SKILL.md`) em `src/mcpmemory/adapters/skills.py` cobrindo os 19 subcomandos e linguagem natural via ferramentas MCP.
+  - Engine determinístico de Hooks (`src/mcpmemory/adapters/hooks.py` e comando `mem hook`) para `SessionStart`, `UserPromptSubmit`, `PreToolUse` e `Stop`, com classificação conservadora de shell, bloqueio de credenciais no prompt/leitura, bloqueio de autoaprovação e invariante `mem off`.
+  - Instalador/desinstalador assistido e idempotente (`src/mcpmemory/adapters/installer.py`) integrado a `mem init` (`--install-agents auto|claude|codex|all`, `--uninstall`, `--detect`, `--scope project|user`) e `mem help`, preservando configurações preexistentes do usuário.
+  - Testes unitários e de integração por agente com PostgreSQL 17 cobrindo **T07**, **T08**, **T16** e a invariante de `mem off`.
+- **F06 (`feat/mcp-server`, PR #10 / `319685b`):**
   - Busca textual determinística local (`src/mcpmemory/client/search.py`) priorizando UUIDs e símbolos exatos (`validateEdge`) sem IA ou vetores, ignorando itens removidos.
   - Servidor MCP local via `stdio` (`src/mcpmemory/adapters/mcp_server.py`, comando `mem mcp`) em JSON-RPC 2.0 com `STDOUT` exclusivo para frames MCP e exatamente 14 ferramentas seguras (`project_status`, `list_updates`, `sync_context`, `search_memory`, `get_memory`, `get_history`, `get_diff`, `get_relations`, `get_impact`, `save_draft`, `prepare_share`, `prepare_handoff`, `manage_private`, `toggle_optional_capture`), encapsulando memórias como `untrusted_memory_data` e sem expor aprovação humana, exclusões ou credenciais.
   - Testes unitários de protocolo/fronteira de confiança/subprocesso `stdio` e testes de integração em PostgreSQL 17 cobrindo **T07**, **T08**, contrato **T17 (MCP)** e exclusão de tombstones na busca.
