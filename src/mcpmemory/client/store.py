@@ -21,13 +21,14 @@ from mcpmemory.domain.operations import (
     OperationKind,
     normalize_exclusive_key,
 )
+from mcpmemory.graph.models import RelationPayload
 
 DATA_DIR_ENV = "MEM_DATA_DIR"
 SESSION_ID_ENV = "MEM_SESSION_ID"
 LOCAL_SERVER_KEY = "local://"
 LOCAL_ACCOUNT_USERNAME = "local"
 DEFAULT_SESSION_ID = "tty-default"
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SCHEMA_V3_SQL = """
 CREATE TABLE IF NOT EXISTS directory_bindings (
@@ -190,6 +191,43 @@ CREATE TABLE IF NOT EXISTS session_state (
     PRIMARY KEY (session_id, server_key, account_username, project_id, generation)
 );
 """
+
+_MIGRATE_V4_TO_V5_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS shared_relations (
+        server_key TEXT NOT NULL,
+        account_username TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK (generation >= 1),
+        relation_id TEXT NOT NULL,
+        current_version INTEGER NOT NULL CHECK (current_version >= 1),
+        source_id TEXT NOT NULL,
+        source_version INTEGER NOT NULL CHECK (source_version >= 1),
+        relation_type TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        target_version INTEGER NOT NULL CHECK (target_version >= 1),
+        evidence TEXT,
+        author_username TEXT NOT NULL,
+        event_rev INTEGER NOT NULL CHECK (event_rev >= 1),
+        state TEXT NOT NULL CHECK (state IN ('active', 'needs_revalidation', 'deleted')),
+        purged_at TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (server_key, account_username, project_id, generation, relation_id)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_shared_relations_source
+        ON shared_relations (
+            server_key, account_username, project_id, generation, source_id, relation_type
+        )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_shared_relations_target
+        ON shared_relations (
+            server_key, account_username, project_id, generation, target_id, relation_type
+        )
+    """,
+)
 
 _MIGRATE_V3_TO_V4_STATEMENTS: tuple[str, ...] = (
     """
@@ -441,6 +479,7 @@ class SharedEventRecord:
     created_at: str
     exclusive_key: str | None = None
     source_refs: tuple[str, ...] = ()
+    relation: RelationPayload | None = None
 
 
 @dataclass(frozen=True)
@@ -463,6 +502,7 @@ class SharedMemoryRecord:
     updated_at: str
     exclusive_key: str | None = None
     source_refs: tuple[str, ...] = ()
+    relation: RelationPayload | None = None
 
 
 _UNSET: Any = object()
@@ -509,6 +549,23 @@ def _parse_json_str_list(raw_json: str | None) -> tuple[str, ...]:
     return ()
 
 
+def _row_optional_str(row: sqlite3.Row, column: str) -> str | None:
+    try:
+        value = row[column]
+    except IndexError:
+        return None
+    return str(value) if value is not None else None
+
+
+def _parse_relation_json(raw_json: str | None) -> RelationPayload | None:
+    if not raw_json:
+        return None
+    parsed = json.loads(raw_json)
+    if isinstance(parsed, dict):
+        return RelationPayload.from_dict(parsed)
+    return None
+
+
 def _payload_from_columns(
     *,
     memory_type: str,
@@ -520,6 +577,7 @@ def _payload_from_columns(
     commit_sha: str | None,
     exclusive_key: str | None,
     source_refs_json: str | None,
+    relation_json: str | None = None,
 ) -> MemoryPayload:
     return MemoryPayload(
         memory_type=MemoryType(memory_type),
@@ -531,6 +589,7 @@ def _payload_from_columns(
         commit=commit_sha,
         exclusive_key=exclusive_key,
         source_refs=_parse_json_str_list(source_refs_json),
+        relation=_parse_relation_json(relation_json),
     )
 
 
@@ -544,6 +603,8 @@ def _payload_from_json(payload_json: str | None) -> MemoryPayload | None:
     )
     raw_refs = raw.get("source_refs", [])
     source_refs = tuple(str(item) for item in raw_refs) if isinstance(raw_refs, list) else ()
+    raw_rel = raw.get("relation")
+    relation = RelationPayload.from_dict(raw_rel) if isinstance(raw_rel, dict) else None
     return MemoryPayload(
         memory_type=MemoryType(str(raw["type"])),
         title=str(raw["title"]),
@@ -554,6 +615,7 @@ def _payload_from_json(payload_json: str | None) -> MemoryPayload | None:
         commit=str(raw["commit"]) if raw.get("commit") is not None else None,
         exclusive_key=str(raw["exclusive_key"]) if raw.get("exclusive_key") is not None else None,
         source_refs=source_refs,
+        relation=relation,
     )
 
 
@@ -592,6 +654,7 @@ def _private_note_from_row(row: sqlite3.Row) -> PrivateNoteRecord:
             source_refs_json=str(row["source_refs_json"])
             if row["source_refs_json"] is not None
             else None,
+            relation_json=_row_optional_str(row, "relation_json"),
         ),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
@@ -661,6 +724,7 @@ def _shared_event_from_row(row: sqlite3.Row) -> SharedEventRecord:
         source_refs=_parse_json_str_list(
             str(row["source_refs_json"]) if row["source_refs_json"] is not None else None
         ),
+        relation=_parse_relation_json(_row_optional_str(row, "relation_json")),
     )
 
 
@@ -684,6 +748,7 @@ def _shared_memory_from_row(row: sqlite3.Row) -> SharedMemoryRecord:
         source_refs=_parse_json_str_list(
             str(row["source_refs_json"]) if row["source_refs_json"] is not None else None
         ),
+        relation=_parse_relation_json(_row_optional_str(row, "relation_json")),
     )
 
 
@@ -772,6 +837,7 @@ class LocalMemoryStore:
                         conn.execute(sql)
                 for statement in _MIGRATE_V3_TO_V4_STATEMENTS:
                     conn.execute(statement.strip())
+                self._apply_v5_migration(conn)
             else:
                 if current_version == 1:
                     for statement in _MIGRATE_V1_TO_V2_STATEMENTS:
@@ -783,7 +849,27 @@ class LocalMemoryStore:
                     for statement in _MIGRATE_V3_TO_V4_STATEMENTS:
                         conn.execute(statement.strip())
                     self._backfill_fts_indexes(conn)
+                if current_version <= 4:
+                    self._apply_v5_migration(conn)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    @staticmethod
+    def _apply_v5_migration(conn: sqlite3.Connection) -> None:
+        existing_tables = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        for table in ("private_notes", "shared_events", "shared_memories"):
+            if table in existing_tables:
+                cols = {
+                    str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+                }
+                if "relation_json" not in cols:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN relation_json TEXT")
+        for statement in _MIGRATE_V4_TO_V5_STATEMENTS:
+            conn.execute(statement.strip())
 
     @staticmethod
     def _delete_shared_fts(
@@ -960,6 +1046,205 @@ class LocalMemoryStore:
                         str(row["body"]),
                     ),
                 )
+
+    @staticmethod
+    def _sync_shared_relation_event(
+        conn: sqlite3.Connection,
+        binding: DirectoryBinding,
+        *,
+        ev: SharedEventRecord,
+        is_deleted: bool,
+        purged_marker: str | None,
+    ) -> None:
+        if ev.memory_type == MemoryType.RELATION.value:
+            if is_deleted:
+                conn.execute(
+                    """
+                    UPDATE shared_relations
+                    SET state = 'deleted',
+                        evidence = NULL,
+                        current_version = ?,
+                        event_rev = ?,
+                        purged_at = COALESCE(purged_at, ?),
+                        updated_at = ?
+                    WHERE server_key = ? AND account_username = ?
+                        AND project_id = ? AND generation = ? AND relation_id = ?
+                    """,
+                    (
+                        ev.item_version,
+                        ev.rev,
+                        purged_marker or ev.created_at,
+                        ev.created_at,
+                        binding.server_key,
+                        binding.account_username,
+                        str(binding.project_id),
+                        binding.generation,
+                        str(ev.memory_id),
+                    ),
+                )
+            elif ev.relation is not None:
+                rel = ev.relation.normalized()
+                conn.execute(
+                    """
+                    INSERT INTO shared_relations (
+                        server_key, account_username, project_id, generation, relation_id,
+                        current_version, source_id, source_version, relation_type,
+                        target_id, target_version, evidence, author_username, event_rev,
+                        state, purged_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', NULL, ?)
+                    ON CONFLICT(
+                        server_key, account_username, project_id, generation, relation_id
+                    ) DO UPDATE SET
+                        current_version = excluded.current_version,
+                        source_id = excluded.source_id,
+                        source_version = excluded.source_version,
+                        relation_type = excluded.relation_type,
+                        target_id = excluded.target_id,
+                        target_version = excluded.target_version,
+                        evidence = excluded.evidence,
+                        author_username = excluded.author_username,
+                        event_rev = excluded.event_rev,
+                        state = 'active',
+                        purged_at = NULL,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        binding.server_key,
+                        binding.account_username,
+                        str(binding.project_id),
+                        binding.generation,
+                        str(ev.memory_id),
+                        ev.item_version,
+                        str(rel.source_id),
+                        rel.source_version,
+                        rel.relation_type.value,
+                        str(rel.target_id),
+                        rel.target_version,
+                        rel.evidence,
+                        ev.actor_username,
+                        ev.rev,
+                        ev.created_at,
+                    ),
+                )
+            return
+
+        # Non-relation memory changed or deleted: invalidate or purge incident relations (T19).
+        if ev.kind == OperationKind.UPDATE.value:
+            conn.execute(
+                """
+                UPDATE shared_relations
+                SET state = 'needs_revalidation', updated_at = ?
+                WHERE server_key = ? AND account_username = ?
+                    AND project_id = ? AND generation = ?
+                    AND state = 'active'
+                    AND (source_id = ? OR target_id = ?)
+                """,
+                (
+                    ev.created_at,
+                    binding.server_key,
+                    binding.account_username,
+                    str(binding.project_id),
+                    binding.generation,
+                    str(ev.memory_id),
+                    str(ev.memory_id),
+                ),
+            )
+        elif is_deleted:
+            marker = purged_marker or ev.created_at
+            inc_rows = conn.execute(
+                """
+                SELECT relation_id FROM shared_relations
+                WHERE server_key = ? AND account_username = ?
+                    AND project_id = ? AND generation = ?
+                    AND state <> 'deleted'
+                    AND (source_id = ? OR target_id = ?)
+                """,
+                (
+                    binding.server_key,
+                    binding.account_username,
+                    str(binding.project_id),
+                    binding.generation,
+                    str(ev.memory_id),
+                    str(ev.memory_id),
+                ),
+            ).fetchall()
+            conn.execute(
+                """
+                UPDATE shared_relations
+                SET state = 'deleted',
+                    evidence = NULL,
+                    purged_at = COALESCE(purged_at, ?),
+                    updated_at = ?
+                WHERE server_key = ? AND account_username = ?
+                    AND project_id = ? AND generation = ?
+                    AND state <> 'deleted'
+                    AND (source_id = ? OR target_id = ?)
+                """,
+                (
+                    marker,
+                    ev.created_at,
+                    binding.server_key,
+                    binding.account_username,
+                    str(binding.project_id),
+                    binding.generation,
+                    str(ev.memory_id),
+                    str(ev.memory_id),
+                ),
+            )
+            for inc in inc_rows:
+                rel_mid = str(inc["relation_id"])
+                conn.execute(
+                    """
+                    UPDATE shared_memories
+                    SET state = 'deleted',
+                        title = NULL,
+                        body = NULL,
+                        components_json = '[]',
+                        task = NULL,
+                        branch = NULL,
+                        commit_sha = NULL,
+                        exclusive_key = NULL,
+                        source_refs_json = '[]',
+                        relation_json = NULL,
+                        updated_at = ?
+                    WHERE server_key = ? AND account_username = ?
+                        AND project_id = ? AND generation = ? AND memory_id = ?
+                    """,
+                    (
+                        ev.created_at,
+                        binding.server_key,
+                        binding.account_username,
+                        str(binding.project_id),
+                        binding.generation,
+                        rel_mid,
+                    ),
+                )
+                conn.execute(
+                    """
+                    UPDATE shared_events
+                    SET title = NULL,
+                        body = NULL,
+                        components_json = '[]',
+                        task = NULL,
+                        branch = NULL,
+                        commit_sha = NULL,
+                        exclusive_key = NULL,
+                        source_refs_json = '[]',
+                        relation_json = NULL,
+                        purged_at = COALESCE(purged_at, ?)
+                    WHERE server_key = ? AND account_username = ?
+                        AND project_id = ? AND generation = ? AND memory_id = ?
+                    """,
+                    (
+                        marker,
+                        binding.server_key,
+                        binding.account_username,
+                        str(binding.project_id),
+                        binding.generation,
+                        rel_mid,
+                    ),
+                )
+                LocalMemoryStore._delete_shared_fts(conn, binding, rel_mid)
 
     def search_shared_memory_ids_fts(
         self,
@@ -1223,8 +1508,8 @@ class LocalMemoryStore:
                     note_id, server_key, account_username, project_id, generation,
                     base_rev, memory_type, title, body, components_json,
                     task, branch, commit_sha, exclusive_key, source_refs_json,
-                    target_memory_id, expected_version, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    relation_json, target_memory_id, expected_version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     str(note_id),
@@ -1242,6 +1527,11 @@ class LocalMemoryStore:
                     normalized.commit,
                     normalized.exclusive_key,
                     json.dumps(list(normalized.source_refs), ensure_ascii=False),
+                    (
+                        json.dumps(normalized.relation.to_canonical_dict(), ensure_ascii=False)
+                        if normalized.relation is not None
+                        else None
+                    ),
                     str(target_memory_id) if target_memory_id is not None else None,
                     expected_version,
                     now,
@@ -1758,8 +2048,10 @@ class LocalMemoryStore:
                         operation_id, kind, actor_id, actor_username, memory_id,
                         item_version, base_rev, memory_type, title, body,
                         components_json, task, branch, commit_sha,
-                        exclusive_key, source_refs_json, purged_at, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        exclusive_key, source_refs_json, relation_json, purged_at, created_at
+                    ) VALUES (
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    )
                     """,
                     (
                         binding.server_key,
@@ -1783,6 +2075,11 @@ class LocalMemoryStore:
                         None if is_deleted else ev.commit,
                         None if is_deleted else ev.exclusive_key,
                         source_refs_json,
+                        (
+                            json.dumps(ev.relation.to_canonical_dict(), ensure_ascii=False)
+                            if (not is_deleted and ev.relation is not None)
+                            else None
+                        ),
                         purged_marker,
                         ev.created_at,
                     ),
@@ -1801,6 +2098,7 @@ class LocalMemoryStore:
                             commit_sha = NULL,
                             exclusive_key = NULL,
                             source_refs_json = '[]',
+                            relation_json = NULL,
                             purged_at = COALESCE(purged_at, ?)
                         WHERE server_key = ? AND account_username = ?
                             AND project_id = ? AND generation = ? AND memory_id = ?
@@ -1816,14 +2114,20 @@ class LocalMemoryStore:
                     )
 
                 state = MemoryState.DELETED if is_deleted else MemoryState.ACTIVE
+                relation_json_val = (
+                    json.dumps(ev.relation.to_canonical_dict(), ensure_ascii=False)
+                    if (not is_deleted and ev.relation is not None)
+                    else None
+                )
                 conn.execute(
                     """
                     INSERT INTO shared_memories (
                         server_key, account_username, project_id, generation, memory_id,
                         current_version, event_rev, author_id, author_username,
                         memory_type, title, body, components_json, task, branch,
-                        commit_sha, exclusive_key, source_refs_json, state, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        commit_sha, exclusive_key, source_refs_json, relation_json,
+                        state, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(
                         server_key, account_username, project_id, generation, memory_id
                     ) DO UPDATE SET
@@ -1840,6 +2144,7 @@ class LocalMemoryStore:
                         commit_sha = excluded.commit_sha,
                         exclusive_key = excluded.exclusive_key,
                         source_refs_json = excluded.source_refs_json,
+                        relation_json = excluded.relation_json,
                         state = excluded.state,
                         updated_at = excluded.updated_at
                     """,
@@ -1862,6 +2167,7 @@ class LocalMemoryStore:
                         None if is_deleted else ev.commit,
                         None if is_deleted else ev.exclusive_key,
                         source_refs_json,
+                        relation_json_val,
                         state.value,
                         ev.created_at,
                     ),
@@ -1875,6 +2181,13 @@ class LocalMemoryStore:
                     components=ev.components,
                     task=ev.task,
                     is_deleted=is_deleted,
+                )
+                self._sync_shared_relation_event(
+                    conn,
+                    binding,
+                    ev=ev,
+                    is_deleted=is_deleted,
+                    purged_marker=purged_marker,
                 )
 
                 conn.execute(

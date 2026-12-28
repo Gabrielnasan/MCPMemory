@@ -43,7 +43,9 @@ Authorization: Bearer mem_pat_<segredo>
 | `GET` | `/v1/projects/{project_id}/memories/{memory_id}` | Bearer | Consulta a projeção vigente (ou tombstone sem conteúdo) de uma memória visível ao membro. | `200`, `401`, `404` |
 | `GET` | `/v1/projects/{project_id}/events` | Bearer | Lista eventos ordenados no intervalo `(after, until]` (`generation`, `after`, `until`, `limit`), incluindo eventos do próprio autor e tombstones sem texto, com `next_after` e `has_more`. | `200`, `400`, `401`, `404`, `409` |
 | `GET` | `/v1/projects/{project_id}/search` | Bearer | Busca textual padrão (`tsvector` ponderado `'simple'` + prioridade para UUID, tarefa e símbolo exato) com filtros `component`, `task`, `author`, `type`, `since`, `until` e `limit`, sem IA ou vetores. | `200`, `400`, `401`, `404` |
+| `GET` | `/v1/projects/{project_id}/memories/{memory_id}/relations` | Bearer | Lista vínculos explícitos confirmados (`in`, `out`, `both`, filtro opcional `type`) validando as duas pontas ativas na mesma geração sob RLS. | `200`, `400`, `401`, `404` |
+| `GET` | `/v1/projects/{project_id}/memories/{memory_id}/impact` | Bearer | Análise de impacto inversa (`DEPENDE_DE`/`TESTA`), limite de 2 saltos e 30 vizinhos por nó, proteção contra ciclos, parada em nós de teste e deduplicação por ID mantendo caminhos distintos. | `200`, `401`, `404` |
 
 ## Contratos planejados
 
-- **F09–F12:** grafo (`relations`/`impact`), administração de projetos, exportação JSONL, SSE e fotografias consistentes.
+- **F10–F12:** alternância de projeto, administração de projetos, exportação JSONL, SSE e fotografias consistentes.

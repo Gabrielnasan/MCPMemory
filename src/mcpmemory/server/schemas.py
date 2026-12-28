@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from mcpmemory.domain.models import ProjectState, Role
 from mcpmemory.domain.operations import MemoryType, OperationKind
+from mcpmemory.graph.models import RelationType
 
 
 class WorkspaceResponse(BaseModel):
@@ -69,6 +70,17 @@ class UpsertProjectMemberRequest(BaseModel):
     role: Role
 
 
+class RelationPayloadSchema(BaseModel):
+    """Explicit directional relation binding two active memory versions with evidence."""
+
+    source_id: UUID
+    source_version: int = Field(ge=1)
+    relation_type: RelationType
+    target_id: UUID
+    target_version: int = Field(ge=1)
+    evidence: str = Field(min_length=1, max_length=2000)
+
+
 class MemoryPayloadSchema(BaseModel):
     """Validated payload inside an append-only operation submission."""
 
@@ -81,6 +93,7 @@ class MemoryPayloadSchema(BaseModel):
     commit: str | None = Field(default=None, max_length=128)
     exclusive_key: str | None = Field(default=None, max_length=128)
     source_refs: list[str] = Field(default_factory=list, max_length=32)
+    relation: RelationPayloadSchema | None = None
 
 
 class SubmitOperationRequest(BaseModel):
@@ -131,6 +144,7 @@ class EventPayloadResponse(BaseModel):
     commit: str | None
     exclusive_key: str | None = None
     source_refs: list[str] = Field(default_factory=list)
+    relation: RelationPayloadSchema | None = None
 
 
 class MemoryEventResponse(BaseModel):
@@ -183,6 +197,7 @@ class MemoryDetailResponse(BaseModel):
     branch: str | None
     commit: str | None
     source_refs: list[str]
+    relation: RelationPayloadSchema | None = None
     purged_at: datetime | None
     created_at: datetime
     updated_at: datetime
@@ -221,3 +236,80 @@ class SearchResponse(BaseModel):
     applied_rev: int
     server_head: int | None
     hits: list[SearchHitResponse]
+
+
+class RelationResponse(BaseModel):
+    """Confirmed active relation verified on both endpoints."""
+
+    relation_id: UUID
+    current_version: int
+    source_id: UUID
+    source_version: int
+    source_title: str | None
+    source_type: str | None
+    relation_type: str
+    target_id: UUID
+    target_version: int
+    target_title: str | None
+    target_type: str | None
+    evidence: str | None
+    author_username: str
+    event_rev: int
+    state: str
+
+
+class RelationsListResponse(BaseModel):
+    """Explicit relations listing scoped to a project generation."""
+
+    project_id: UUID
+    generation: int
+    memory_id: UUID
+    direction: str
+    relation_type: str | None
+    applied_rev: int
+    relations: list[RelationResponse]
+    message: str
+
+
+class ImpactStepResponse(BaseModel):
+    """Single traversed inverse dependency/test step."""
+
+    relation_id: UUID
+    relation_type: str
+    from_id: UUID
+    to_id: UUID
+    to_title: str
+    to_type: str
+    to_version: int
+    evidence: str
+    event_rev: int
+
+
+class ImpactPathResponse(BaseModel):
+    """Verified path from the root memory to an impacted node."""
+
+    steps: list[ImpactStepResponse]
+
+
+class ImpactedNodeResponse(BaseModel):
+    """Deduplicated impacted memory grouped with all distinct paths."""
+
+    memory_id: UUID
+    title: str
+    type: str
+    current_version: int
+    min_hops: int
+    paths: list[ImpactPathResponse]
+
+
+class ImpactResponse(BaseModel):
+    """Bounded 2-hop inverse impact response."""
+
+    project_id: UUID
+    generation: int
+    memory_id: UUID
+    max_hops: int
+    applied_rev: int
+    truncated: bool
+    impacted: list[ImpactedNodeResponse]
+    message: str

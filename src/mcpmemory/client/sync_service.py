@@ -29,6 +29,7 @@ from mcpmemory.client.store import (
 from mcpmemory.domain.errors import ConflictError, NotFoundError, ValidationDomainError
 from mcpmemory.domain.models import Role, validate_slug
 from mcpmemory.domain.operations import MemoryPayload, MemoryState, OperationKind
+from mcpmemory.graph.models import RelationPayload
 
 AUDIENCE_PROJECT_MEMBERS = "membros autorizados do projeto"
 _SLUG_SANITIZE_RE = re.compile(r"[^a-z0-9_-]+")
@@ -937,6 +938,11 @@ def _parse_event_dict(raw: dict[str, Any]) -> SharedEventRecord:
         if payload.get("exclusive_key") is not None
         else None,
         source_refs=source_refs,
+        relation=(
+            RelationPayload.from_dict(payload["relation"])
+            if isinstance(payload.get("relation"), dict)
+            else None
+        ),
     )
 
 

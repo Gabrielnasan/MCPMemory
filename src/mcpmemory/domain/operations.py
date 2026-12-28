@@ -9,6 +9,7 @@ from enum import StrEnum
 from uuid import UUID
 
 from mcpmemory.domain.errors import ValidationDomainError
+from mcpmemory.graph.models import RelationPayload
 
 MAX_TITLE_LENGTH = 200
 MAX_BODY_LENGTH = 65_536
@@ -32,6 +33,7 @@ class MemoryType(StrEnum):
     TEST = "test"
     COMPONENT = "component"
     FIX = "fix"
+    RELATION = "relation"
 
 
 class OperationKind(StrEnum):
@@ -121,6 +123,7 @@ class MemoryPayload:
     commit: str | None = None
     exclusive_key: str | None = None
     source_refs: tuple[str, ...] = ()
+    relation: RelationPayload | None = None
 
     def normalized(self) -> "MemoryPayload":
         """Validate bounds and return a canonically normalized copy."""
@@ -135,6 +138,20 @@ class MemoryPayload:
                 "invalid_payload",
                 f"Body must be between 1 and {MAX_BODY_LENGTH} characters.",
             )
+        if self.memory_type is MemoryType.RELATION:
+            if self.relation is None:
+                raise ValidationDomainError(
+                    "invalid_relation_payload",
+                    "relation payload is required when type is 'relation'.",
+                )
+            norm_relation: RelationPayload | None = self.relation.normalized()
+        else:
+            if self.relation is not None:
+                raise ValidationDomainError(
+                    "invalid_relation_payload",
+                    "relation payload is only allowed when type is 'relation'.",
+                )
+            norm_relation = None
         return MemoryPayload(
             memory_type=self.memory_type,
             title=title,
@@ -161,12 +178,13 @@ class MemoryPayload:
                 max_items=MAX_SOURCE_REFS,
                 max_item_length=MAX_SOURCE_REF_LENGTH,
             ),
+            relation=norm_relation,
         )
 
     def to_canonical_dict(self) -> dict[str, object]:
         """Serialize payload into a deterministic JSON-compatible mapping."""
         norm = self.normalized()
-        return {
+        data: dict[str, object] = {
             "type": norm.memory_type.value,
             "title": norm.title,
             "body": norm.body,
@@ -177,6 +195,10 @@ class MemoryPayload:
             "exclusive_key": norm.exclusive_key,
             "source_refs": list(norm.source_refs),
         }
+        # Only emit `relation` when present so non-relation SHA-256 fingerprints stay identical.
+        if norm.relation is not None:
+            data["relation"] = norm.relation.to_canonical_dict()
+        return data
 
 
 @dataclass(frozen=True)
@@ -328,6 +350,7 @@ class MemoryEvent:
     commit: str | None
     purged_at: datetime | None
     created_at: datetime
+    relation: RelationPayload | None = None
     exclusive_key: str | None = None
     source_refs: tuple[str, ...] = ()
 
@@ -357,3 +380,4 @@ class MemoryDetail:
     purged_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    relation: RelationPayload | None = None

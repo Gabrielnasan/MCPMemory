@@ -19,8 +19,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
 | F05 | Proteção contra contexto atrasado, sessões e modo offline | P1 | F03 | T06, T08, T09, T16 | Concluído | `feat/stale-context-guard` ([PR #9](https://github.com/Gabrielnasan/MCPMemory/pull/9)) |
 | F06 | Servidor MCP local (`stdio`) e subcomandos unificados | P1 | F05 (integra F08/F09) | Contratos MCP, T07, T08, T17 (MCP) | Concluído | `feat/mcp-server` ([PR #10](https://github.com/Gabrielnasan/MCPMemory/pull/10)) |
 | F07 | Skills nativas, Hooks e instalador (Claude Code e Codex) | P1 | F06 | T07, T16, testes de integração por agente, invariante `off` | Em revisão | `feat/agent-integrations` ([PR #12](https://github.com/Gabrielnasan/MCPMemory/pull/12)) |
-| F08 | Busca textual padrão (PostgreSQL + SQLite FTS5) | P1 | F04 | T14, T15 | Em revisão | `feat/text-search` |
-| F09 | Grafo explícito de conhecimento e análise de impacto | P1 | F04 | T17, T18, T19 | Pendente | `feat/knowledge-graph` |
+| F08 | Busca textual padrão (PostgreSQL + SQLite FTS5) | P1 | F04 | T14, T15 | Em revisão | `feat/text-search` ([PR #13](https://github.com/Gabrielnasan/MCPMemory/pull/13)) |
+| F09 | Grafo explícito de conhecimento e análise de impacto | P1 | F04 | T17, T18, T19 | Em revisão | `feat/knowledge-graph` |
 | F10 | Alternância segura entre projetos (`switch`, `connect`) | P1 | F05 | T12 (troca) | Pendente | `feat/project-switching` |
 | F11 | Ciclo de vida, revogação, exportação e notificações SSE | P1 | F09, F10 | T11, T12, T13 | Pendente | `feat/project-lifecycle-sse` |
 | F12 | Recuperação por fotografia consistente e restore testado | P2 | F09, F11 | T05 (variações), restore isolado de backup | Pendente | `feat/snapshot-and-restore` |
@@ -161,7 +161,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Edição ou remoção invalida conteúdo antigo apenas no projeto afetado; busca nunca altera `applied` ou `reviewed`.
 - **Testes necessários:** **T14** e **T15**.
 - **Status de implementação:** Em revisão.
-- **Branch / PR:** `feat/text-search`.
+- **Branch / PR:** `feat/text-search` / [PR #13](https://github.com/Gabrielnasan/MCPMemory/pull/13).
 
 ### F09 — Grafo explícito de conhecimento e análise de impacto
 
@@ -173,8 +173,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Ciclos, duplicatas ativas, terceiro salto e ligações cruzadas entre projetos são bloqueados ou encerrados corretamente.
   - Alteração ou exclusão de ponta invalida/expurga vínculos incidentes no servidor e no espelho local.
 - **Testes necessários:** **T17**, **T18** e **T19** com busca vetorial e LLMs desativadas, em PostgreSQL e SQLite.
-- **Status de implementação:** Pendente.
-- **Branch / PR:** `feat/knowledge-graph` (ainda não criada).
+- **Status de implementação:** Em revisão.
+- **Branch / PR:** `feat/knowledge-graph`.
 
 ### F10 — Alternância segura entre projetos (`connect` e `switch`)
 

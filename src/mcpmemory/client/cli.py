@@ -68,6 +68,8 @@ from mcpmemory.domain.errors import (
 )
 from mcpmemory.domain.models import Role
 from mcpmemory.domain.operations import MemoryPayload, MemoryType
+from mcpmemory.graph.models import RelationPayload, RelationType
+from mcpmemory.graph.sqlite_queries import get_impact_unified, get_relations_unified
 from mcpmemory.retrieval.text_search import SearchFilters
 
 ClientFactory = Callable[[str, str, str | None], MemoryApiClient]
@@ -439,6 +441,38 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument("--limit", type=int, default=20)
     search_parser.add_argument("--dir", dest="workspace_dir", default=None)
     search_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    link_parser = subparsers.add_parser(
+        "link",
+        help="Cria rascunho privado de vínculo explícito entre duas memórias ativas.",
+    )
+    link_parser.add_argument("source_id")
+    link_parser.add_argument("relation_type", choices=[rt.value for rt in RelationType])
+    link_parser.add_argument("target_id")
+    link_parser.add_argument("--evidence", required=True)
+    link_parser.add_argument("--revalidates", default=None)
+    link_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    link_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    graph_parser = subparsers.add_parser(
+        "graph",
+        help="Lista vínculos explícitos confirmados de entrada ou saída de uma memória.",
+    )
+    graph_parser.add_argument("memory_id")
+    graph_parser.add_argument("--direction", choices=["in", "out", "both"], default="both")
+    graph_parser.add_argument("--type", dest="relation_type", default=None)
+    graph_parser.add_argument("--offline", action="store_true")
+    graph_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    graph_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    impact_parser = subparsers.add_parser(
+        "impact",
+        help="Analisa dependentes e testes impactados em até dois saltos (grafo SQL explícito).",
+    )
+    impact_parser.add_argument("memory_id")
+    impact_parser.add_argument("--offline", action="store_true")
+    impact_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    impact_parser.add_argument("--json", action="store_true", dest="as_json")
 
     mcp_parser = subparsers.add_parser(
         "mcp",
@@ -1648,6 +1682,217 @@ def _cmd_search(args: argparse.Namespace, client_factory: ClientFactory) -> int:
     return 0
 
 
+def _cmd_link(args: argparse.Namespace) -> int:
+    source_id = _parse_uuid(args.source_id, field_name="source_id")
+    target_id = _parse_uuid(args.target_id, field_name="target_id")
+    rel_type = RelationType(args.relation_type)
+    revalidates_id = (
+        _parse_uuid(args.revalidates, field_name="revalidates") if args.revalidates else None
+    )
+    directory = _parse_dir(args.workspace_dir)
+    with LocalMemoryStore() as store:
+        binding = store.resolve_binding(directory)
+        src = store.get_shared_memory(binding, source_id)
+        tgt = store.get_shared_memory(binding, target_id)
+        if src is None or tgt is None:
+            raise NotFoundError(
+                "invalid_relation_endpoint",
+                "Ambas as pontas devem existir na cópia compartilhada local. "
+                "Execute `mem sync` antes de propor o vínculo.",
+            )
+        expected_version: int | None = None
+        if revalidates_id is not None:
+            rel_mem = store.get_shared_memory(binding, revalidates_id)
+            if rel_mem is None:
+                raise NotFoundError(
+                    "relation_not_found",
+                    f"Relação alvo não encontrada na cópia local: {revalidates_id}.",
+                )
+            expected_version = rel_mem.current_version
+        rel_payload = RelationPayload(
+            source_id=source_id,
+            source_version=src.current_version,
+            relation_type=rel_type,
+            target_id=target_id,
+            target_version=tgt.current_version,
+            evidence=args.evidence,
+        ).normalized()
+        title = f"{src.title or source_id} {rel_type.value} {tgt.title or target_id}"[:200]
+        payload = MemoryPayload(
+            memory_type=MemoryType.RELATION,
+            title=title,
+            body=rel_payload.evidence,
+            relation=rel_payload,
+        )
+        note = store.create_private_note(
+            binding,
+            payload,
+            target_memory_id=revalidates_id,
+            expected_version=expected_version,
+        )
+    if args.as_json:
+        print(json.dumps(_note_to_dict(note), ensure_ascii=False))
+        return 0
+    print(
+        f"Rascunho privado de vínculo salvo: {note.note_id} "
+        f"({rel_type.value} v{src.current_version}->v{tgt.current_version}). "
+        f"Use `mem share {note.note_id} --preview` para revisar e publicar."
+    )
+    return 0
+
+
+def _cmd_graph(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    memory_id = _parse_uuid(args.memory_id, field_name="memory_id")
+    directory = _parse_dir(args.workspace_dir)
+    with LocalMemoryStore() as store:
+        binding = store.resolve_binding(directory)
+        api_client: MemoryApiClient | None = None
+        if binding.mode is BindingMode.REMOTE and not args.offline:
+            try:
+                creds = load_credentials()
+                api_client = client_factory(creds.server_url, creds.token, creds.ca_cert)
+            except DomainError:
+                api_client = None
+        try:
+            source, pid, gen, applied_rev, relations = get_relations_unified(
+                store,
+                api_client,
+                memory_id=memory_id,
+                direction=args.direction,
+                relation_type=args.relation_type,
+                directory=directory,
+            )
+        finally:
+            if api_client is not None:
+                api_client.close()
+    msg = (
+        "nenhuma dependência registrada"
+        if not relations
+        else f"{len(relations)} vínculo(s) confirmado(s)."
+    )
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "source": source,
+                    "project_id": str(pid),
+                    "generation": gen,
+                    "memory_id": str(memory_id),
+                    "direction": args.direction,
+                    "relation_type": args.relation_type.upper() if args.relation_type else None,
+                    "applied_rev": applied_rev,
+                    "relations": [
+                        {
+                            "relation_id": str(r.relation_id),
+                            "current_version": r.current_version,
+                            "source_id": str(r.source_id),
+                            "source_version": r.source_version,
+                            "source_title": r.source_title,
+                            "relation_type": r.relation_type.value,
+                            "target_id": str(r.target_id),
+                            "target_version": r.target_version,
+                            "target_title": r.target_title,
+                            "evidence": r.evidence,
+                            "author_username": r.author_username,
+                            "event_rev": r.event_rev,
+                            "state": r.state.value,
+                        }
+                        for r in relations
+                    ],
+                    "message": msg,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    print(f"Grafo ({source}, applied={applied_rev}): {msg}")
+    for rel in relations:
+        src_lbl = rel.source_title or str(rel.source_id)
+        tgt_lbl = rel.target_title or str(rel.target_id)
+        print(
+            f"  - {src_lbl} (v{rel.source_version}) -[{rel.relation_type.value}]-> "
+            f"{tgt_lbl} (v{rel.target_version}) | evidência: {rel.evidence}"
+        )
+    return 0
+
+
+def _cmd_impact(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    memory_id = _parse_uuid(args.memory_id, field_name="memory_id")
+    directory = _parse_dir(args.workspace_dir)
+    with LocalMemoryStore() as store:
+        binding = store.resolve_binding(directory)
+        api_client: MemoryApiClient | None = None
+        if binding.mode is BindingMode.REMOTE and not args.offline:
+            try:
+                creds = load_credentials()
+                api_client = client_factory(creds.server_url, creds.token, creds.ca_cert)
+            except DomainError:
+                api_client = None
+        try:
+            source, result = get_impact_unified(
+                store, api_client, memory_id=memory_id, directory=directory
+            )
+        finally:
+            if api_client is not None:
+                api_client.close()
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "source": source,
+                    "project_id": str(result.project_id),
+                    "generation": result.generation,
+                    "memory_id": str(result.root_memory_id),
+                    "max_hops": result.max_hops,
+                    "applied_rev": result.applied_rev,
+                    "truncated": result.truncated,
+                    "impacted": [
+                        {
+                            "memory_id": str(node.memory_id),
+                            "title": node.title,
+                            "type": node.memory_type,
+                            "current_version": node.current_version,
+                            "min_hops": node.min_hops,
+                            "paths": [
+                                {
+                                    "steps": [
+                                        {
+                                            "relation_id": str(s.relation_id),
+                                            "relation_type": s.relation_type.value,
+                                            "from_id": str(s.from_id),
+                                            "to_id": str(s.to_id),
+                                            "to_title": s.to_title,
+                                            "to_type": s.to_type,
+                                            "to_version": s.to_version,
+                                            "evidence": s.evidence,
+                                            "event_rev": s.event_rev,
+                                        }
+                                        for s in p.steps
+                                    ]
+                                }
+                                for p in node.paths
+                            ],
+                        }
+                        for node in result.impacted
+                    ],
+                    "message": result.message,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    print(f"Impacto ({source}, applied={result.applied_rev}): {result.message}")
+    for node in result.impacted:
+        print(
+            f"  - {node.title} ({node.memory_type}, v{node.current_version}, "
+            f"min_hops={node.min_hops}, caminhos={len(node.paths)})"
+        )
+        for p in node.paths:
+            chain = " -> ".join(f"{s.relation_type.value}:{s.to_title}" for s in p.steps)
+            print(f"      caminho: {chain}")
+    return 0
+
+
 def _cmd_history(args: argparse.Namespace) -> int:
     directory = _parse_dir(args.workspace_dir)
     with LocalMemoryStore() as store:
@@ -1760,6 +2005,12 @@ def main(
             return _cmd_sync(args, resolved_factory)
         if args.command == "search":
             return _cmd_search(args, resolved_factory)
+        if args.command == "link":
+            return _cmd_link(args)
+        if args.command == "graph":
+            return _cmd_graph(args, resolved_factory)
+        if args.command == "impact":
+            return _cmd_impact(args, resolved_factory)
         if args.command == "history":
             return _cmd_history(args)
         if args.command == "mcp":

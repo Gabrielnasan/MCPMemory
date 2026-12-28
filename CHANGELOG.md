@@ -8,7 +8,12 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ### Adicionado
 
-- **F08 (`feat/text-search`):**
+- **F09 (`feat/knowledge-graph`):**
+  - Grafo explícito e versionado em SQL sem GraphRAG/IA (`src/mcpmemory/graph/models.py`, `traversal.py`, `sqlite_queries.py`), tipo `MemoryType.RELATION` preservando fingerprints canônicos de não-relações.
+  - Migração Alembic `0006_knowledge_graph_relations` (`relations` com unicidade ativa, índices de origem/destino, check anti-autorreferência e RLS), validação das duas pontas e versões em `submit_operation`, invalidação (`needs_revalidation`) ao editar ponta e expurgo em cascata ao remover ponta.
+  - Endpoints `GET /v1/projects/{id}/memories/{mid}/relations` e `.../impact`, migração SQLite `v4→v5` (`shared_relations`), comandos CLI `mem link`, `mem graph`, `mem impact` e integração real no MCP `get_relations` / `get_impact`.
+  - Testes unitários e de integração em PostgreSQL 17 cobrindo **T17**, **T18**, **T19** e truncamento em 30 vizinhos/nó.
+- **F08 (`feat/text-search`, PR #13):**
   - Busca textual padrão sem IA/vetores (`src/mcpmemory/retrieval/text_search.py`), migração Alembic `0005_text_search_tsvector` com `search_tsv` ponderado (`simple`) e índice GIN parcial `WHERE purged_at IS NULL`, e expurgo de `search_tsv` na exclusão.
   - Endpoint `GET /v1/projects/{project_id}/search` sob RLS, cliente `MemoryApiClient.search_memories`, migração SQLite `v3→v4` com tabelas virtuais FTS5 (`shared_memories_fts` e `private_notes_fts`), comando `mem search` e integração no MCP `search_memory`.
   - Testes unitários e de integração em PostgreSQL 17 cobrindo **T14**, **T15**, RLS e invalidação sincronizada no SQLite FTS5.

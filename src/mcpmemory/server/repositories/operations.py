@@ -20,12 +20,14 @@ from mcpmemory.domain.operations import (
     MemoryEvent,
     MemoryPayload,
     MemoryState,
+    MemoryType,
     OperationKind,
     OperationReceipt,
     ProjectSyncStatus,
     SubmitOperationCommand,
     compute_operation_fingerprint,
 )
+from mcpmemory.graph.models import RelationPayload
 
 
 def _row_to_receipt(row: Any, *, is_replay: bool) -> OperationReceipt:
@@ -50,6 +52,144 @@ def _parse_string_list(raw_value: Any) -> tuple[str, ...]:
         if isinstance(parsed, list):
             return tuple(str(item) for item in parsed)
     return ()
+
+
+def _parse_relation_data(raw_value: Any) -> RelationPayload | None:
+    if raw_value is None:
+        return None
+    if isinstance(raw_value, dict):
+        return RelationPayload.from_dict(raw_value)
+    if isinstance(raw_value, str):
+        parsed = json.loads(raw_value)
+        if isinstance(parsed, dict):
+            return RelationPayload.from_dict(parsed)
+    return None
+
+
+def _validate_and_upsert_relation(
+    connection: Connection,
+    *,
+    project_id: UUID,
+    generation: int,
+    relation_id: UUID,
+    item_version: int,
+    event_rev: int,
+    actor_user_id: UUID,
+    actor_username: str,
+    relation: RelationPayload,
+    is_update: bool,
+) -> None:
+    norm = relation.normalized()
+    for label, endpoint_id, expected_ver in (
+        ("source_id", norm.source_id, norm.source_version),
+        ("target_id", norm.target_id, norm.target_version),
+    ):
+        ep = connection.execute(
+            text(
+                """
+                SELECT current_version, state, memory_type
+                FROM memories
+                WHERE project_id = :project_id
+                  AND generation = :generation
+                  AND id = :endpoint_id
+                """
+            ),
+            {
+                "project_id": project_id,
+                "generation": generation,
+                "endpoint_id": endpoint_id,
+            },
+        ).fetchone()
+        if ep is None or str(ep[1]) != "active" or str(ep[2]) == MemoryType.RELATION.value:
+            raise ConflictError(
+                "invalid_relation_endpoint",
+                f"{label} ({endpoint_id}) must reference an active non-relation memory "
+                "in the same project and generation.",
+            )
+        actual_ver = int(ep[0])
+        if actual_ver != expected_ver:
+            raise ConflictError(
+                "endpoint_version_mismatch",
+                f"{label} ({endpoint_id}) expected version {expected_ver}, "
+                f"but current version is {actual_ver}.",
+            )
+
+    dup = connection.execute(
+        text(
+            """
+            SELECT relation_id
+            FROM relations
+            WHERE project_id = :project_id
+              AND generation = :generation
+              AND source_id = :source_id
+              AND relation_type = :relation_type
+              AND target_id = :target_id
+              AND state IN ('active', 'needs_revalidation')
+              AND (NOT :is_update OR relation_id <> :relation_id)
+            """
+        ),
+        {
+            "project_id": project_id,
+            "generation": generation,
+            "source_id": norm.source_id,
+            "relation_type": norm.relation_type.value,
+            "target_id": norm.target_id,
+            "is_update": is_update,
+            "relation_id": relation_id,
+        },
+    ).fetchone()
+    if dup is not None:
+        raise ConflictError(
+            "duplicate_relation",
+            f"An active or pending relation {norm.source_id} -[{norm.relation_type.value}]-> "
+            f"{norm.target_id} already exists ({dup[0]}).",
+        )
+
+    connection.execute(
+        text(
+            """
+            INSERT INTO relations (
+                project_id, generation, relation_id, current_version,
+                source_id, source_version, relation_type, target_id, target_version,
+                evidence, author_id, author_username, event_rev, state, purged_at
+            )
+            VALUES (
+                :project_id, :generation, :relation_id, :current_version,
+                :source_id, :source_version, :relation_type, :target_id, :target_version,
+                :evidence, :author_id, :author_username, :event_rev, 'active', NULL
+            )
+            ON CONFLICT (project_id, generation, relation_id) DO UPDATE SET
+                current_version = excluded.current_version,
+                source_id = excluded.source_id,
+                source_version = excluded.source_version,
+                relation_type = excluded.relation_type,
+                target_id = excluded.target_id,
+                target_version = excluded.target_version,
+                evidence = excluded.evidence,
+                author_id = excluded.author_id,
+                author_username = excluded.author_username,
+                event_rev = excluded.event_rev,
+                state = 'active',
+                purged_at = NULL,
+                updated_at = now()
+            """
+        ),
+        {
+            "project_id": project_id,
+            "generation": generation,
+            "relation_id": relation_id,
+            "current_version": item_version,
+            "source_id": norm.source_id,
+            "source_version": norm.source_version,
+            "relation_type": norm.relation_type.value,
+            "target_id": norm.target_id,
+            "target_version": norm.target_version,
+            "evidence": norm.evidence,
+            "author_id": actor_user_id,
+            "author_username": actor_username,
+            "event_rev": event_rev,
+        },
+    )
 
 
 def _check_exclusive_key_available(
@@ -142,12 +282,12 @@ def _insert_version_event_receipt_jobs(
                 INSERT INTO memory_versions (
                     project_id, generation, memory_id, version, event_rev, author_id,
                     memory_type, title, body, components, task, branch, commit_sha,
-                    exclusive_key, source_refs, search_tsv, purged_at
+                    exclusive_key, source_refs, relation_data, search_tsv, purged_at
                 )
                 VALUES (
                     :project_id, :generation, :memory_id, :version, :event_rev, :author_id,
                     :memory_type, NULL, NULL, '[]'::jsonb, NULL, NULL, NULL,
-                    NULL, '[]'::jsonb, NULL, now()
+                    NULL, '[]'::jsonb, NULL, NULL, now()
                 )
                 """
             ),
@@ -170,12 +310,13 @@ def _insert_version_event_receipt_jobs(
                 INSERT INTO memory_versions (
                     project_id, generation, memory_id, version, event_rev, author_id,
                     memory_type, title, body, components, task, branch, commit_sha,
-                    exclusive_key, source_refs, search_tsv
+                    exclusive_key, source_refs, relation_data, search_tsv
                 )
                 VALUES (
                     :project_id, :generation, :memory_id, :version, :event_rev, :author_id,
                     :memory_type, :title, :body, CAST(:components AS jsonb),
                     :task, :branch, :commit_sha, :exclusive_key, CAST(:source_refs AS jsonb),
+                    CAST(:relation_data AS jsonb),
                     setweight(to_tsvector('simple', COALESCE(:title, '')), 'A')
                     || setweight(
                         to_tsvector(
@@ -205,6 +346,11 @@ def _insert_version_event_receipt_jobs(
                 "commit_sha": payload.commit,
                 "exclusive_key": payload.exclusive_key,
                 "source_refs": json.dumps(list(payload.source_refs), ensure_ascii=False),
+                "relation_data": (
+                    json.dumps(payload.relation.to_canonical_dict(), ensure_ascii=False)
+                    if payload.relation is not None
+                    else None
+                ),
             },
         )
 
@@ -477,6 +623,12 @@ def submit_operation(
 
         item_version = 1
         behind_at_submit = validated.base_rev < previous_head
+        if payload.memory_type is MemoryType.RELATION and validated.base_rev != previous_head:
+            raise ConflictError(
+                "stale_base",
+                f"Relation create requires current project head {previous_head} "
+                f"(received base_rev {validated.base_rev}).",
+            )
         connection.execute(
             text(
                 """
@@ -501,6 +653,19 @@ def submit_operation(
                 "event_rev": event_rev,
             },
         )
+        if payload.memory_type is MemoryType.RELATION and payload.relation is not None:
+            _validate_and_upsert_relation(
+                connection,
+                project_id=project_id,
+                generation=current_generation,
+                relation_id=validated.memory_id,
+                item_version=item_version,
+                event_rev=event_rev,
+                actor_user_id=actor_user_id,
+                actor_username=resolved_actor_username,
+                relation=payload.relation,
+                is_update=False,
+            )
         _insert_version_event_receipt_jobs(
             connection,
             project_id=project_id,
@@ -636,6 +801,37 @@ def submit_operation(
                 "memory_id": validated.memory_id,
             },
         )
+        if payload.memory_type is MemoryType.RELATION and payload.relation is not None:
+            _validate_and_upsert_relation(
+                connection,
+                project_id=project_id,
+                generation=current_generation,
+                relation_id=validated.memory_id,
+                item_version=item_version,
+                event_rev=event_rev,
+                actor_user_id=actor_user_id,
+                actor_username=resolved_actor_username,
+                relation=payload.relation,
+                is_update=True,
+            )
+        else:
+            connection.execute(
+                text(
+                    """
+                    UPDATE relations
+                    SET state = 'needs_revalidation', updated_at = now()
+                    WHERE project_id = :project_id
+                      AND generation = :generation
+                      AND state = 'active'
+                      AND (source_id = :memory_id OR target_id = :memory_id)
+                    """
+                ),
+                {
+                    "project_id": project_id,
+                    "generation": current_generation,
+                    "memory_id": validated.memory_id,
+                },
+            )
         _insert_version_event_receipt_jobs(
             connection,
             project_id=project_id,
@@ -689,6 +885,7 @@ def submit_operation(
                     commit_sha = NULL,
                     exclusive_key = NULL,
                     source_refs = '[]'::jsonb,
+                    relation_data = NULL,
                     search_tsv = NULL,
                     purged_at = COALESCE(purged_at, now())
                 WHERE project_id = :project_id
@@ -702,6 +899,96 @@ def submit_operation(
                 "memory_id": validated.memory_id,
             },
         )
+        if existing_memory_type == MemoryType.RELATION.value:
+            connection.execute(
+                text(
+                    """
+                    UPDATE relations
+                    SET state = 'deleted',
+                        evidence = NULL,
+                        current_version = :version,
+                        event_rev = :event_rev,
+                        purged_at = COALESCE(purged_at, now()),
+                        updated_at = now()
+                    WHERE project_id = :project_id
+                      AND generation = :generation
+                      AND relation_id = :memory_id
+                    """
+                ),
+                {
+                    "version": item_version,
+                    "event_rev": event_rev,
+                    "project_id": project_id,
+                    "generation": current_generation,
+                    "memory_id": validated.memory_id,
+                },
+            )
+        else:
+            incident_rows = connection.execute(
+                text(
+                    """
+                    UPDATE relations
+                    SET state = 'deleted',
+                        evidence = NULL,
+                        purged_at = COALESCE(purged_at, now()),
+                        updated_at = now()
+                    WHERE project_id = :project_id
+                      AND generation = :generation
+                      AND state <> 'deleted'
+                      AND (source_id = :memory_id OR target_id = :memory_id)
+                    RETURNING relation_id
+                    """
+                ),
+                {
+                    "project_id": project_id,
+                    "generation": current_generation,
+                    "memory_id": validated.memory_id,
+                },
+            ).fetchall()
+            for inc in incident_rows:
+                rel_mid = UUID(str(inc[0]))
+                connection.execute(
+                    text(
+                        """
+                        UPDATE memories
+                        SET state = 'deleted', exclusive_key = NULL, updated_at = now()
+                        WHERE project_id = :project_id
+                          AND generation = :generation
+                          AND id = :rel_mid
+                        """
+                    ),
+                    {
+                        "project_id": project_id,
+                        "generation": current_generation,
+                        "rel_mid": rel_mid,
+                    },
+                )
+                connection.execute(
+                    text(
+                        """
+                        UPDATE memory_versions
+                        SET title = NULL,
+                            body = NULL,
+                            components = '[]'::jsonb,
+                            task = NULL,
+                            branch = NULL,
+                            commit_sha = NULL,
+                            exclusive_key = NULL,
+                            source_refs = '[]'::jsonb,
+                            relation_data = NULL,
+                            search_tsv = NULL,
+                            purged_at = COALESCE(purged_at, now())
+                        WHERE project_id = :project_id
+                          AND generation = :generation
+                          AND memory_id = :rel_mid
+                        """
+                    ),
+                    {
+                        "project_id": project_id,
+                        "generation": current_generation,
+                        "rel_mid": rel_mid,
+                    },
+                )
         connection.execute(
             text(
                 """
@@ -787,7 +1074,7 @@ def get_memory(
                 m.project_id, m.generation, m.id, m.current_version, m.state, m.memory_type,
                 m.exclusive_key, m.created_by, e.actor_username, m.created_rev, m.updated_rev,
                 mv.title, mv.body, mv.components, mv.task, mv.branch, mv.commit_sha,
-                mv.source_refs, mv.purged_at, m.created_at, m.updated_at
+                mv.source_refs, mv.purged_at, m.created_at, m.updated_at, mv.relation_data
             FROM memories AS m
             JOIN memory_versions AS mv
               ON mv.project_id = m.project_id
@@ -839,6 +1126,7 @@ def get_memory(
         purged_at=purged_raw if isinstance(purged_raw, datetime) else None,
         created_at=created_at,
         updated_at=updated_at,
+        relation=_parse_relation_data(row[21]),
     )
 
 
@@ -884,7 +1172,7 @@ def list_events(
                 e.memory_id, e.item_version, e.base_rev,
                 mv.memory_type, mv.title, mv.body, mv.components,
                 mv.task, mv.branch, mv.commit_sha, mv.purged_at, e.created_at,
-                mv.exclusive_key, mv.source_refs
+                mv.exclusive_key, mv.source_refs, mv.relation_data
             FROM events AS e
             JOIN memory_versions AS mv
               ON mv.project_id = e.project_id
@@ -940,6 +1228,7 @@ def list_events(
                 created_at=created_at,
                 exclusive_key=str(row[18]) if row[18] is not None else None,
                 source_refs=_parse_string_list(row[19]),
+                relation=_parse_relation_data(row[20]),
             )
         )
 
