@@ -9,17 +9,17 @@ Memória colaborativa para agentes de IA, implementando a especificação em [sp
 
 ## Estado atual
 
-O projeto concluiu as fases **F00** ([PR #1](https://github.com/Gabrielnasan/MCPMemory/pull/1)), **F01** ([PR #5](https://github.com/Gabrielnasan/MCPMemory/pull/5)), **F02** ([PR #6](https://github.com/Gabrielnasan/MCPMemory/pull/6)), **F03** ([PR #7](https://github.com/Gabrielnasan/MCPMemory/pull/7)), **F04** ([PR #8](https://github.com/Gabrielnasan/MCPMemory/pull/8)) e **F05** ([PR #9](https://github.com/Gabrielnasan/MCPMemory/pull/9)), e encontra-se na fase **F06 — Servidor MCP local (`stdio`)** (`feat/mcp-server`):
+O projeto concluiu as fases **F00** ([PR #1](https://github.com/Gabrielnasan/MCPMemory/pull/1)), **F01** ([PR #5](https://github.com/Gabrielnasan/MCPMemory/pull/5)), **F02** ([PR #6](https://github.com/Gabrielnasan/MCPMemory/pull/6)), **F03** ([PR #7](https://github.com/Gabrielnasan/MCPMemory/pull/7)), **F04** ([PR #8](https://github.com/Gabrielnasan/MCPMemory/pull/8)), **F05** ([PR #9](https://github.com/Gabrielnasan/MCPMemory/pull/9)) e **F06** ([PR #10](https://github.com/Gabrielnasan/MCPMemory/pull/10)), e encontra-se na fase **F07 — Skills nativas, Hooks e instalador assistido (Claude Code e Codex)** (`feat/agent-integrations`):
 
 - Pacote base leve do cliente (`mcpmemory`) desacoplado do extra opcional de servidor (`mcpmemory[server]`).
 - Camada de domínio pura (`src/mcpmemory/domain/`) para identidade, papéis (`reader`, `collaborator`, `owner`), projetos, tokens pessoais (`mem_pat_...` com hash SHA-256), operações (`create`/`update`/`delete`), chaves exclusivas e `source_refs`.
 - Migrações Alembic `0001_least_privilege_baseline` até `0004_versioning_and_tombstones` com **Row-Level Security (RLS)**, índice único parcial para `exclusive_key` ativa e tombstones com expurgo retroativo.
 - API FastAPI com `/healthz`, `/readyz`, `/v1/me`, `/v1/projects`, `/v1/projects/{id}`, `/v1/projects/{id}/members`, `/v1/projects/{id}/status`, `/v1/projects/{id}/operations`, `/v1/projects/{id}/memories/{memory_id}` e `/v1/projects/{id}/events`.
-- Cliente local SQLite nativo (`mem`, esquema `v3` com migração automática), busca textual/símbolo local sem IA, servidor MCP local via `stdio` (`mem mcp`, 14 ferramentas seguras), leitura Git somente leitura, `check`, `offline`, `off` (sem contornar proteção), `handoff`, `diff`, `resolve`, `delete`, `share`, `pull` e `sync`.
+- Cliente local SQLite nativo (`mem`, esquema `v3` com migração automática), busca textual/símbolo local sem IA, servidor MCP local via `stdio` (`mem mcp`, 14 ferramentas seguras), Skills nativas e Hooks determinísticos para Claude Code e Codex (`mem init --install-agents/--uninstall/--detect`, `mem hook`), leitura Git somente leitura, `check`, `offline`, `off` (sem contornar proteção), `handoff`, `diff`, `resolve`, `delete`, `share`, `pull` e `sync`.
 - Stack remota Docker Compose (`db`, `migrate`, `api`, `caddy` HTTPS e perfil `backup`) calibrada para orçamento agregado de `672m` (< 1 GB RAM), além de `compose.test.yaml` para testes com PostgreSQL descartável.
 - Pipeline de CI no GitHub Actions (lint, tipos, cliente standalone, testes em Python 3.12/3.14 com PostgreSQL 17, ciclo de migrações, auditoria, validação do Caddyfile, smoke HTTPS e backup).
 
-> **Aviso de proteção:** `mem check` e o servidor MCP local (`mem mcp`) já existem, mas o instalador assistido, Skills nativas e Hooks automáticos (`SessionStart`, `PreToolUse`, `UserPromptSubmit`, `Stop`) para Claude Code e Codex chegam em **F07** (conforme item 4 de [AGENTS.md](AGENTS.md)).
+> **Aviso de proteção:** `mem check`, o servidor MCP local (`mem mcp`), as Skills nativas e os Hooks determinísticos (`SessionStart`, `PreToolUse`, `UserPromptSubmit`, `Stop`) estão disponíveis para Claude Code e Codex via `mem init --install-agents auto`. Em clientes sem suporte a hooks, a proteção opera em modo **somente aviso** (conforme item 4 de [AGENTS.md](AGENTS.md)).
 
 ### Uso rápido da CLI `mem`
 

@@ -12,7 +12,14 @@ import httpx
 
 from mcpmemory import __version__
 from mcpmemory.adapters.git_reader import inspect_git_workspace
+from mcpmemory.adapters.hooks import SUPPORTED_AGENTS, SUPPORTED_HOOK_EVENTS, handle_hook_event
+from mcpmemory.adapters.installer import (
+    detect_installed_agents,
+    install_agent_integrations,
+    uninstall_agent_integrations,
+)
 from mcpmemory.adapters.mcp_server import serve_stdio
+from mcpmemory.adapters.skills import SUBCOMMANDS
 from mcpmemory.client.api_client import MemoryApiClient
 from mcpmemory.client.credentials import (
     StoredCredentials,
@@ -176,10 +183,32 @@ def build_parser() -> argparse.ArgumentParser:
 
     init_parser = subparsers.add_parser(
         "init",
-        help="Inicializa um projeto local em SQLite (sem Docker ou servidor remoto).",
+        help="Inicializa SQLite local e opcionalmente configura MCP/Skills/Hooks dos agentes.",
     )
     init_parser.add_argument("--slug", default=None)
     init_parser.add_argument("--name", default=None)
+    init_parser.add_argument(
+        "--install-agents",
+        choices=["auto", "claude", "codex", "all"],
+        default=None,
+        help="Instala MCP, Skills e Hooks para os agentes detectados ou selecionados.",
+    )
+    init_parser.add_argument(
+        "--uninstall",
+        action="store_true",
+        help="Remove de forma limpa apenas arquivos/entradas gerenciadas pelo MCPMemory.",
+    )
+    init_parser.add_argument(
+        "--scope",
+        choices=["project", "user"],
+        default="project",
+        help="Escopo da instalação das integrações (project ou user).",
+    )
+    init_parser.add_argument(
+        "--detect",
+        action="store_true",
+        help="Detecta agentes suportados instalados sem modificar arquivos.",
+    )
     init_parser.add_argument("--dir", dest="workspace_dir", default=None)
     init_parser.add_argument("--json", action="store_true", dest="as_json")
 
@@ -399,7 +428,17 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_parser.add_argument("--dir", dest="workspace_dir", default=None)
     mcp_parser.add_argument("--session-id", default=None)
 
-    subparsers.add_parser("help", help="Exibe ajuda dos subcomandos disponíveis.")
+    hook_parser = subparsers.add_parser(
+        "hook",
+        help="Executa handler determinístico de hook para Claude Code ou Codex.",
+    )
+    hook_parser.add_argument("event", choices=list(SUPPORTED_HOOK_EVENTS))
+    hook_parser.add_argument("--agent", required=True, choices=list(SUPPORTED_AGENTS))
+    hook_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    hook_parser.add_argument("--session-id", default=None)
+
+    help_parser = subparsers.add_parser("help", help="Exibe ajuda dos subcomandos disponíveis.")
+    help_parser.add_argument("--dir", dest="workspace_dir", default=None)
     return parser
 
 
@@ -563,32 +602,100 @@ def _print_delete_preview(preview: DeletePreview) -> None:
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
+    directory = _parse_dir(args.workspace_dir)
+    resolved_dir = (directory or Path.cwd()).resolve()
+
+    if args.detect:
+        detections = detect_installed_agents(workspace_dir=resolved_dir)
+        if args.as_json:
+            print(
+                json.dumps(
+                    [
+                        {
+                            "agent": d.agent,
+                            "installed": d.installed,
+                            "binary_path": d.binary_path,
+                            "config_dir_exists": d.config_dir_exists,
+                            "support_level": d.support_level,
+                            "message": d.message,
+                        }
+                        for d in detections
+                    ]
+                )
+            )
+            return 0
+        for det in detections:
+            print(det.message)
+        return 0
+
+    if args.uninstall:
+        targets = args.install_agents or "all"
+        report = uninstall_agent_integrations(
+            workspace_dir=resolved_dir,
+            agents=targets,
+            scope=args.scope,
+        )
+        if args.as_json:
+            print(
+                json.dumps(
+                    {
+                        "action": report.action,
+                        "scope": report.scope,
+                        "agents": list(report.agents),
+                        "changed_files": list(report.changed_files),
+                        "removed_files": list(report.removed_files),
+                        "support_level": report.support_level,
+                        "message": report.message,
+                    }
+                )
+            )
+            return 0
+        print(report.message)
+        return 0
+
     with LocalMemoryStore() as store:
         binding = init_local_project(
             store,
-            directory=_parse_dir(args.workspace_dir),
+            directory=directory,
             slug=args.slug,
             name=args.name,
         )
-    if args.as_json:
-        print(
-            json.dumps(
-                {
-                    "mode": binding.mode.value,
-                    "workspace_root": binding.workspace_root,
-                    "project_id": str(binding.project_id),
-                    "project_slug": binding.project_slug,
-                    "project_name": binding.project_name,
-                    "generation": binding.generation,
-                }
-            )
+
+    integration_report = None
+    if args.install_agents is not None:
+        integration_report = install_agent_integrations(
+            workspace_dir=Path(binding.workspace_root),
+            agents=args.install_agents,
+            scope=args.scope,
         )
+
+    if args.as_json:
+        payload: dict[str, object] = {
+            "mode": binding.mode.value,
+            "workspace_root": binding.workspace_root,
+            "project_id": str(binding.project_id),
+            "project_slug": binding.project_slug,
+            "project_name": binding.project_name,
+            "generation": binding.generation,
+        }
+        if integration_report is not None:
+            payload["integrations"] = {
+                "action": integration_report.action,
+                "scope": integration_report.scope,
+                "agents": list(integration_report.agents),
+                "changed_files": list(integration_report.changed_files),
+                "support_level": integration_report.support_level,
+                "message": integration_report.message,
+            }
+        print(json.dumps(payload))
         return 0
     print(
         f"Projeto local inicializado: {binding.project_slug} ({binding.project_id}) "
         f"em {binding.workspace_root}"
     )
     print("Modo local individual ativo (SQLite, sem Docker ou servidor remoto).")
+    if integration_report is not None:
+        print(integration_report.message)
     return 0
 
 
@@ -1455,6 +1562,48 @@ def _cmd_history(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_hook(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    raw = sys.stdin.read().strip()
+    if raw:
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValidationDomainError(
+                "invalid_hook_payload",
+                f"Payload JSON de hook inválido: {exc}",
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise ValidationDomainError(
+                "invalid_hook_payload",
+                "Payload de hook deve ser um objeto JSON.",
+            )
+    else:
+        parsed = {}
+    outcome = handle_hook_event(
+        args.event,
+        agent=args.agent,
+        payload=parsed,
+        directory=_parse_dir(args.workspace_dir),
+        session_id=args.session_id,
+        client_factory=client_factory,
+    )
+    print(json.dumps(outcome.response, ensure_ascii=False))
+    return outcome.exit_code
+
+
+def _cmd_help(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    parser.print_help()
+    print("\nSubcomandos unificados no chat (Skills Claude Code / Codex):")
+    for spec in SUBCOMMANDS:
+        example = f' (ex.: "{spec.natural_examples[0]}")' if spec.natural_examples else ""
+        print(f"  - {spec.name}: {spec.summary}{example}")
+    resolved_dir = (_parse_dir(getattr(args, "workspace_dir", None)) or Path.cwd()).resolve()
+    print("\nEstado das integrações detectadas:")
+    for det in detect_installed_agents(workspace_dir=resolved_dir):
+        print(f"  - {det.message}")
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -1511,9 +1660,10 @@ def main(
                 session_id=args.session_id,
                 client_factory=resolved_factory,
             )
+        if args.command == "hook":
+            return _cmd_hook(args, resolved_factory)
         if args.command == "help":
-            parser.print_help()
-            return 0
+            return _cmd_help(parser, args)
         parser.print_help()
         return 2
     except (DomainError, httpx.HTTPError) as exc:
