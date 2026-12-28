@@ -8,10 +8,12 @@ from sqlalchemy import Engine
 
 from mcpmemory.domain.models import AuthenticatedPrincipal, Project, ProjectMember
 from mcpmemory.domain.operations import MemoryPayload, SubmitOperationCommand
+from mcpmemory.retrieval.text_search import SearchFilters
 from mcpmemory.server.auth import get_current_principal
 from mcpmemory.server.db import user_transaction
 from mcpmemory.server.repositories import operations as operations_repo
 from mcpmemory.server.repositories import projects as projects_repo
+from mcpmemory.server.repositories import search as search_repo
 from mcpmemory.server.schemas import (
     CreateProjectRequest,
     EventPageResponse,
@@ -23,6 +25,8 @@ from mcpmemory.server.schemas import (
     ProjectMemberResponse,
     ProjectResponse,
     ProjectStatusResponse,
+    SearchHitResponse,
+    SearchResponse,
     SubmitOperationRequest,
     UpsertProjectMemberRequest,
     WorkspaceResponse,
@@ -271,6 +275,70 @@ def get_memory(
         purged_at=detail.purged_at,
         created_at=detail.created_at,
         updated_at=detail.updated_at,
+    )
+
+
+@router.get("/projects/{project_id}/search", response_model=SearchResponse)
+def search_memories(
+    project_id: UUID,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+    q: Annotated[str, Query(min_length=1, max_length=256)],
+    component: Annotated[str | None, Query(max_length=128)] = None,
+    task: Annotated[str | None, Query(max_length=128)] = None,
+    author: Annotated[str | None, Query(max_length=128)] = None,
+    memory_type: Annotated[str | None, Query(alias="type", max_length=64)] = None,
+    since: Annotated[str | None, Query(max_length=64)] = None,
+    until: Annotated[str | None, Query(max_length=64)] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> SearchResponse:
+    filters = SearchFilters(
+        query=q,
+        component=component,
+        task=task,
+        author=author,
+        memory_type=memory_type,
+        since=since,
+        until=until,
+        limit=limit,
+    )
+    with user_transaction(engine, principal.user_id) as connection:
+        result = search_repo.search_project_memories(
+            connection,
+            user_id=principal.user_id,
+            project_id=project_id,
+            filters=filters,
+        )
+    return SearchResponse(
+        query=result.query,
+        source=result.source,
+        project_id=result.project_id,
+        generation=result.generation,
+        applied_rev=result.applied_rev,
+        server_head=result.server_head,
+        hits=[
+            SearchHitResponse(
+                visibility=h.visibility,
+                source=h.source,
+                memory_id=h.memory_id,
+                title=h.title,
+                snippet=h.snippet,
+                type=h.memory_type,
+                author_username=h.author_username,
+                components=list(h.components),
+                task=h.task,
+                branch=h.branch,
+                commit=h.commit,
+                version=h.current_version,
+                rev=h.event_rev,
+                applied_rev=h.applied_rev,
+                match_reason=h.match_reason,
+                tier=h.tier,
+                rank_score=h.rank_score,
+                updated_at=h.updated_at,
+            )
+            for h in result.hits
+        ],
     )
 
 

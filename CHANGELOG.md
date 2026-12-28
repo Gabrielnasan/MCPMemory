@@ -8,7 +8,11 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ### Adicionado
 
-- **F07 (`feat/agent-integrations`):**
+- **F08 (`feat/text-search`):**
+  - Busca textual padrão sem IA/vetores (`src/mcpmemory/retrieval/text_search.py`), migração Alembic `0005_text_search_tsvector` com `search_tsv` ponderado (`simple`) e índice GIN parcial `WHERE purged_at IS NULL`, e expurgo de `search_tsv` na exclusão.
+  - Endpoint `GET /v1/projects/{project_id}/search` sob RLS, cliente `MemoryApiClient.search_memories`, migração SQLite `v3→v4` com tabelas virtuais FTS5 (`shared_memories_fts` e `private_notes_fts`), comando `mem search` e integração no MCP `search_memory`.
+  - Testes unitários e de integração em PostgreSQL 17 cobrindo **T14**, **T15**, RLS e invalidação sincronizada no SQLite FTS5.
+- **F07 (`feat/agent-integrations`, PR #12):**
   - Skills nativas para **Claude Code** (`.claude/skills/mem/SKILL.md` com `$ARGUMENTS`) e **Codex** (`.agents/skills/mem/SKILL.md`) em `src/mcpmemory/adapters/skills.py` cobrindo os 19 subcomandos e linguagem natural via ferramentas MCP.
   - Engine determinístico de Hooks (`src/mcpmemory/adapters/hooks.py` e comando `mem hook`) para `SessionStart`, `UserPromptSubmit`, `PreToolUse` e `Stop`, com classificação conservadora de shell, bloqueio de credenciais no prompt/leitura, bloqueio de autoaprovação e invariante `mem off`.
   - Instalador/desinstalador assistido e idempotente (`src/mcpmemory/adapters/installer.py`) integrado a `mem init` (`--install-agents auto|claude|codex|all`, `--uninstall`, `--detect`, `--scope project|user`) e `mem help`, preservando configurações preexistentes do usuário.

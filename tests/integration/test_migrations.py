@@ -24,7 +24,7 @@ def test_upgrade_downgrade_upgrade_cycle(
         try:
             with owner_engine.connect() as conn:
                 version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-            assert version == "0004_versioning_and_tombstones"
+            assert version == "0005_text_search_tsvector"
 
             command.downgrade(cfg, "base")
             with owner_engine.connect() as conn:
@@ -38,7 +38,7 @@ def test_upgrade_downgrade_upgrade_cycle(
                 version_after_reupgrade = conn.execute(
                     text("SELECT version_num FROM alembic_version")
                 ).scalar()
-            assert version_after_reupgrade == "0004_versioning_and_tombstones"
+            assert version_after_reupgrade == "0005_text_search_tsvector"
         finally:
             owner_engine.dispose()
 

@@ -27,7 +27,7 @@ SESSION_ID_ENV = "MEM_SESSION_ID"
 LOCAL_SERVER_KEY = "local://"
 LOCAL_ACCOUNT_USERNAME = "local"
 DEFAULT_SESSION_ID = "tty-default"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA_V3_SQL = """
 CREATE TABLE IF NOT EXISTS directory_bindings (
@@ -190,6 +190,37 @@ CREATE TABLE IF NOT EXISTS session_state (
     PRIMARY KEY (session_id, server_key, account_username, project_id, generation)
 );
 """
+
+_MIGRATE_V3_TO_V4_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE VIRTUAL TABLE IF NOT EXISTS shared_memories_fts USING fts5(
+        server_key UNINDEXED,
+        account_username UNINDEXED,
+        project_id UNINDEXED,
+        generation UNINDEXED,
+        memory_id UNINDEXED,
+        title,
+        components_text,
+        task,
+        body,
+        tokenize = "unicode61 tokenchars '_.:/-'"
+    )
+    """,
+    """
+    CREATE VIRTUAL TABLE IF NOT EXISTS private_notes_fts USING fts5(
+        server_key UNINDEXED,
+        account_username UNINDEXED,
+        project_id UNINDEXED,
+        generation UNINDEXED,
+        note_id UNINDEXED,
+        title,
+        components_text,
+        task,
+        body,
+        tokenize = "unicode61 tokenchars '_.:/-'"
+    )
+    """,
+)
 
 _MIGRATE_V2_TO_V3_STATEMENTS: tuple[str, ...] = (
     """
@@ -739,6 +770,8 @@ class LocalMemoryStore:
                     sql = statement.strip()
                     if sql:
                         conn.execute(sql)
+                for statement in _MIGRATE_V3_TO_V4_STATEMENTS:
+                    conn.execute(statement.strip())
             else:
                 if current_version == 1:
                     for statement in _MIGRATE_V1_TO_V2_STATEMENTS:
@@ -746,7 +779,235 @@ class LocalMemoryStore:
                 if current_version <= 2:
                     for statement in _MIGRATE_V2_TO_V3_STATEMENTS:
                         conn.execute(statement.strip())
+                if current_version <= 3:
+                    for statement in _MIGRATE_V3_TO_V4_STATEMENTS:
+                        conn.execute(statement.strip())
+                    self._backfill_fts_indexes(conn)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    @staticmethod
+    def _delete_shared_fts(
+        conn: sqlite3.Connection,
+        binding: DirectoryBinding,
+        memory_id: str,
+    ) -> None:
+        conn.execute(
+            """
+            DELETE FROM shared_memories_fts
+            WHERE server_key = ? AND account_username = ?
+                AND project_id = ? AND generation = ? AND memory_id = ?
+            """,
+            (
+                binding.server_key,
+                binding.account_username,
+                str(binding.project_id),
+                str(binding.generation),
+                memory_id,
+            ),
+        )
+
+    @staticmethod
+    def _upsert_shared_fts(
+        conn: sqlite3.Connection,
+        binding: DirectoryBinding,
+        *,
+        memory_id: str,
+        title: str | None,
+        body: str | None,
+        components: Sequence[str],
+        task: str | None,
+        is_deleted: bool,
+    ) -> None:
+        LocalMemoryStore._delete_shared_fts(conn, binding, memory_id)
+        if is_deleted or title is None or body is None:
+            return
+        conn.execute(
+            """
+            INSERT INTO shared_memories_fts (
+                server_key, account_username, project_id, generation,
+                memory_id, title, components_text, task, body
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                binding.server_key,
+                binding.account_username,
+                str(binding.project_id),
+                str(binding.generation),
+                memory_id,
+                title,
+                " ".join(components),
+                task or "",
+                body,
+            ),
+        )
+
+    @staticmethod
+    def _delete_private_fts(
+        conn: sqlite3.Connection,
+        binding: DirectoryBinding,
+        note_id: str,
+    ) -> None:
+        conn.execute(
+            """
+            DELETE FROM private_notes_fts
+            WHERE server_key = ? AND account_username = ?
+                AND project_id = ? AND generation = ? AND note_id = ?
+            """,
+            (
+                binding.server_key,
+                binding.account_username,
+                str(binding.project_id),
+                str(binding.generation),
+                note_id,
+            ),
+        )
+
+    @staticmethod
+    def _upsert_private_fts(
+        conn: sqlite3.Connection,
+        binding: DirectoryBinding,
+        *,
+        note_id: str,
+        payload: MemoryPayload,
+    ) -> None:
+        LocalMemoryStore._delete_private_fts(conn, binding, note_id)
+        conn.execute(
+            """
+            INSERT INTO private_notes_fts (
+                server_key, account_username, project_id, generation,
+                note_id, title, components_text, task, body
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                binding.server_key,
+                binding.account_username,
+                str(binding.project_id),
+                str(binding.generation),
+                note_id,
+                payload.title,
+                " ".join(payload.components),
+                payload.task or "",
+                payload.body,
+            ),
+        )
+
+    @staticmethod
+    def _backfill_fts_indexes(conn: sqlite3.Connection) -> None:
+        existing_tables = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        conn.execute("DELETE FROM shared_memories_fts")
+        if "shared_memories" in existing_tables:
+            shared_rows = conn.execute(
+                """
+                SELECT server_key, account_username, project_id, generation, memory_id,
+                       title, components_json, task, body
+                FROM shared_memories
+                WHERE state = 'active' AND title IS NOT NULL AND body IS NOT NULL
+                """
+            ).fetchall()
+            for row in shared_rows:
+                comps = _parse_json_str_list(str(row["components_json"]))
+                conn.execute(
+                    """
+                    INSERT INTO shared_memories_fts (
+                        server_key, account_username, project_id, generation,
+                        memory_id, title, components_text, task, body
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(row["server_key"]),
+                        str(row["account_username"]),
+                        str(row["project_id"]),
+                        str(row["generation"]),
+                        str(row["memory_id"]),
+                        str(row["title"]),
+                        " ".join(comps),
+                        str(row["task"]) if row["task"] is not None else "",
+                        str(row["body"]),
+                    ),
+                )
+        conn.execute("DELETE FROM private_notes_fts")
+        if "private_notes" in existing_tables:
+            note_rows = conn.execute(
+                """
+                SELECT server_key, account_username, project_id, generation, note_id,
+                       title, components_json, task, body
+                FROM private_notes
+                """
+            ).fetchall()
+            for row in note_rows:
+                comps = _parse_json_str_list(str(row["components_json"]))
+                conn.execute(
+                    """
+                    INSERT INTO private_notes_fts (
+                        server_key, account_username, project_id, generation,
+                        note_id, title, components_text, task, body
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(row["server_key"]),
+                        str(row["account_username"]),
+                        str(row["project_id"]),
+                        str(row["generation"]),
+                        str(row["note_id"]),
+                        str(row["title"]),
+                        " ".join(comps),
+                        str(row["task"]) if row["task"] is not None else "",
+                        str(row["body"]),
+                    ),
+                )
+
+    def search_shared_memory_ids_fts(
+        self,
+        binding: DirectoryBinding,
+        match_expr: str,
+    ) -> dict[UUID, float]:
+        """Query SQLite FTS5 for active shared memory IDs and BM25 rank scores."""
+        rows = self._conn.execute(
+            """
+            SELECT memory_id, bm25(shared_memories_fts, 0, 0, 0, 0, 0, 10.0, 5.0, 4.0, 1.0) AS rank
+            FROM shared_memories_fts
+            WHERE shared_memories_fts MATCH ?
+              AND server_key = ? AND account_username = ?
+              AND project_id = ? AND generation = ?
+            """,
+            (
+                match_expr,
+                binding.server_key,
+                binding.account_username,
+                str(binding.project_id),
+                str(binding.generation),
+            ),
+        ).fetchall()
+        return {UUID(str(row["memory_id"])): -float(row["rank"]) for row in rows}
+
+    def search_private_note_ids_fts(
+        self,
+        binding: DirectoryBinding,
+        match_expr: str,
+    ) -> dict[UUID, float]:
+        """Query SQLite FTS5 for local private note IDs and BM25 rank scores."""
+        rows = self._conn.execute(
+            """
+            SELECT note_id, bm25(private_notes_fts, 0, 0, 0, 0, 0, 10.0, 5.0, 4.0, 1.0) AS rank
+            FROM private_notes_fts
+            WHERE private_notes_fts MATCH ?
+              AND server_key = ? AND account_username = ?
+              AND project_id = ? AND generation = ?
+            """,
+            (
+                match_expr,
+                binding.server_key,
+                binding.account_username,
+                str(binding.project_id),
+                str(binding.generation),
+            ),
+        ).fetchall()
+        return {UUID(str(row["note_id"])): -float(row["rank"]) for row in rows}
 
     def save_binding(
         self,
@@ -987,6 +1248,12 @@ class LocalMemoryStore:
                     now,
                 ),
             )
+            self._upsert_private_fts(
+                conn,
+                binding,
+                note_id=str(note_id),
+                payload=normalized,
+            )
         return PrivateNoteRecord(
             note_id=note_id,
             server_key=binding.server_key,
@@ -1119,6 +1386,12 @@ class LocalMemoryStore:
                     binding.generation,
                 ),
             )
+            self._upsert_private_fts(
+                conn,
+                binding,
+                note_id=str(note_id),
+                payload=updated_payload,
+            )
         return PrivateNoteRecord(
             note_id=current.note_id,
             server_key=current.server_key,
@@ -1151,6 +1424,7 @@ class LocalMemoryStore:
                     binding.generation,
                 ),
             )
+            self._delete_private_fts(conn, binding, str(note_id))
 
     def get_or_create_approved_outbox(
         self,
@@ -1591,6 +1865,16 @@ class LocalMemoryStore:
                         state.value,
                         ev.created_at,
                     ),
+                )
+                self._upsert_shared_fts(
+                    conn,
+                    binding,
+                    memory_id=str(ev.memory_id),
+                    title=ev.title,
+                    body=ev.body,
+                    components=ev.components,
+                    task=ev.task,
+                    is_deleted=is_deleted,
                 )
 
                 conn.execute(

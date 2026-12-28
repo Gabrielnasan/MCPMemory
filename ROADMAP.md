@@ -18,8 +18,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
 | F04 | Versionamento, revisões, remoções e conflitos | P1 | F03 | T04, T03 (variações), T15 (parcial) | Concluído | `feat/conflict-resolution` ([PR #8](https://github.com/Gabrielnasan/MCPMemory/pull/8)) |
 | F05 | Proteção contra contexto atrasado, sessões e modo offline | P1 | F03 | T06, T08, T09, T16 | Concluído | `feat/stale-context-guard` ([PR #9](https://github.com/Gabrielnasan/MCPMemory/pull/9)) |
 | F06 | Servidor MCP local (`stdio`) e subcomandos unificados | P1 | F05 (integra F08/F09) | Contratos MCP, T07, T08, T17 (MCP) | Concluído | `feat/mcp-server` ([PR #10](https://github.com/Gabrielnasan/MCPMemory/pull/10)) |
-| F07 | Skills nativas, Hooks e instalador (Claude Code e Codex) | P1 | F06 | T07, T16, testes de integração por agente, invariante `off` | Em revisão | `feat/agent-integrations` |
-| F08 | Busca textual padrão (PostgreSQL + SQLite FTS5) | P1 | F04 | T14, T15 | Pendente | `feat/text-search` |
+| F07 | Skills nativas, Hooks e instalador (Claude Code e Codex) | P1 | F06 | T07, T16, testes de integração por agente, invariante `off` | Em revisão | `feat/agent-integrations` ([PR #12](https://github.com/Gabrielnasan/MCPMemory/pull/12)) |
+| F08 | Busca textual padrão (PostgreSQL + SQLite FTS5) | P1 | F04 | T14, T15 | Em revisão | `feat/text-search` |
 | F09 | Grafo explícito de conhecimento e análise de impacto | P1 | F04 | T17, T18, T19 | Pendente | `feat/knowledge-graph` |
 | F10 | Alternância segura entre projetos (`switch`, `connect`) | P1 | F05 | T12 (troca) | Pendente | `feat/project-switching` |
 | F11 | Ciclo de vida, revogação, exportação e notificações SSE | P1 | F09, F10 | T11, T12, T13 | Pendente | `feat/project-lifecycle-sse` |
@@ -148,7 +148,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Clientes sem suporte completo declaram explicitamente “somente aviso”.
 - **Testes necessários:** Testes de integração dedicados para **Claude Code** e **Codex** (sintaxe/carregamento de Skills, execução real de payloads JSON de `SessionStart`/`UserPromptSubmit`/`PreToolUse`/`Stop`, detecção/instalação/desinstalação idempotente), **T07** e **T16**.
 - **Status de implementação:** Em revisão.
-- **Branch / PR:** `feat/agent-integrations`.
+- **Branch / PR:** `feat/agent-integrations` / [PR #12](https://github.com/Gabrielnasan/MCPMemory/pull/12).
 
 ### F08 — Busca textual padrão (PostgreSQL + SQLite FTS5)
 
@@ -160,8 +160,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Memórias parecidas com IDs distintos permanecem separadas.
   - Edição ou remoção invalida conteúdo antigo apenas no projeto afetado; busca nunca altera `applied` ou `reviewed`.
 - **Testes necessários:** **T14** e **T15**.
-- **Status de implementação:** Pendente.
-- **Branch / PR:** `feat/text-search` (ainda não criada).
+- **Status de implementação:** Em revisão.
+- **Branch / PR:** `feat/text-search`.
 
 ### F09 — Grafo explícito de conhecimento e análise de impacto
 

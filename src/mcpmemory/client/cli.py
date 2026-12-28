@@ -33,6 +33,7 @@ from mcpmemory.client.guard import (
     configure_optional_capture,
     generate_handoff_draft,
 )
+from mcpmemory.client.search import search_memories_unified
 from mcpmemory.client.store import (
     BindingMode,
     LocalMemoryStore,
@@ -67,6 +68,7 @@ from mcpmemory.domain.errors import (
 )
 from mcpmemory.domain.models import Role
 from mcpmemory.domain.operations import MemoryPayload, MemoryType
+from mcpmemory.retrieval.text_search import SearchFilters
 
 ClientFactory = Callable[[str, str, str | None], MemoryApiClient]
 
@@ -420,6 +422,23 @@ def build_parser() -> argparse.ArgumentParser:
     history_parser.add_argument("--limit", type=int, default=None)
     history_parser.add_argument("--dir", dest="workspace_dir", default=None)
     history_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    search_parser = subparsers.add_parser(
+        "search",
+        help="Busca textual padrão (PostgreSQL tsvector / SQLite FTS5) sem IA ou vetores.",
+    )
+    search_parser.add_argument("query", help="Texto, ID, tarefa ou símbolo exato.")
+    search_parser.add_argument("--component", default=None)
+    search_parser.add_argument("--task", default=None)
+    search_parser.add_argument("--author", default=None)
+    search_parser.add_argument("--type", dest="memory_type", default=None)
+    search_parser.add_argument("--since", default=None)
+    search_parser.add_argument("--until", default=None)
+    search_parser.add_argument("--include-private", action="store_true")
+    search_parser.add_argument("--offline", action="store_true")
+    search_parser.add_argument("--limit", type=int, default=20)
+    search_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    search_parser.add_argument("--json", action="store_true", dest="as_json")
 
     mcp_parser = subparsers.add_parser(
         "mcp",
@@ -1542,6 +1561,93 @@ def _cmd_handoff(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_search(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    directory = _parse_dir(args.workspace_dir)
+    filters = SearchFilters(
+        query=args.query,
+        component=args.component,
+        task=args.task,
+        author=args.author,
+        memory_type=args.memory_type,
+        since=args.since,
+        until=args.until,
+        limit=args.limit,
+        include_private=bool(args.include_private),
+    )
+    with LocalMemoryStore() as store:
+        binding = store.resolve_binding(directory)
+        api_client: MemoryApiClient | None = None
+        if binding.mode is BindingMode.REMOTE and not args.offline:
+            try:
+                creds = load_credentials()
+                api_client = client_factory(creds.server_url, creds.token, creds.ca_cert)
+            except DomainError:
+                api_client = None
+        try:
+            result = search_memories_unified(
+                store, api_client, filters=filters, directory=directory
+            )
+        finally:
+            if api_client is not None:
+                api_client.close()
+
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "query": result.query,
+                    "source": result.source,
+                    "project_id": str(result.project_id),
+                    "generation": result.generation,
+                    "applied_rev": result.applied_rev,
+                    "server_head": result.server_head,
+                    "hits": [
+                        {
+                            "visibility": h.visibility,
+                            "source": h.source,
+                            "memory_id": str(h.memory_id),
+                            "title": h.title,
+                            "snippet": h.snippet,
+                            "type": h.memory_type,
+                            "author_username": h.author_username,
+                            "components": list(h.components),
+                            "task": h.task,
+                            "branch": h.branch,
+                            "commit": h.commit,
+                            "version": h.current_version,
+                            "rev": h.event_rev,
+                            "applied_rev": h.applied_rev,
+                            "match_reason": h.match_reason,
+                            "tier": h.tier,
+                            "rank_score": h.rank_score,
+                        }
+                        for h in result.hits
+                    ],
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    if not result.hits:
+        print(
+            f"Nenhum resultado para '{result.query}' "
+            f"(fonte={result.source}, applied={result.applied_rev})."
+        )
+        return 0
+    print(
+        f"Busca: '{result.query}' | fonte={result.source} | applied={result.applied_rev} | "
+        f"resultados={len(result.hits)}"
+    )
+    for hit in result.hits:
+        ver = f"v{hit.current_version}" if hit.current_version is not None else "rascunho"
+        print(
+            f"  [{hit.visibility}/{hit.match_reason}] {hit.title} "
+            f"(id={hit.memory_id}, {ver}, rev={hit.event_rev}, autor={hit.author_username})"
+        )
+        print(f"    {hit.snippet}")
+    return 0
+
+
 def _cmd_history(args: argparse.Namespace) -> int:
     directory = _parse_dir(args.workspace_dir)
     with LocalMemoryStore() as store:
@@ -1652,6 +1758,8 @@ def main(
             return _cmd_pull(args, resolved_factory)
         if args.command == "sync":
             return _cmd_sync(args, resolved_factory)
+        if args.command == "search":
+            return _cmd_search(args, resolved_factory)
         if args.command == "history":
             return _cmd_history(args)
         if args.command == "mcp":

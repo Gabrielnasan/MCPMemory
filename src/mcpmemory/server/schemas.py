@@ -186,3 +186,38 @@ class MemoryDetailResponse(BaseModel):
     purged_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+
+class SearchHitResponse(BaseModel):
+    """Single full-text or exact-identifier search hit returned by the API."""
+
+    visibility: str
+    source: str
+    memory_id: UUID
+    title: str
+    snippet: str
+    type: str
+    author_username: str
+    components: list[str]
+    task: str | None
+    branch: str | None
+    commit: str | None
+    version: int | None
+    rev: int
+    applied_rev: int
+    match_reason: str
+    tier: int
+    rank_score: float
+    updated_at: str
+
+
+class SearchResponse(BaseModel):
+    """Deterministic text search response with provenance metadata."""
+
+    query: str
+    source: str
+    project_id: UUID
+    generation: int
+    applied_rev: int
+    server_head: int | None
+    hits: list[SearchHitResponse]

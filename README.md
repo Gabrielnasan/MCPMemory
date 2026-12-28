@@ -9,7 +9,7 @@ Memória colaborativa para agentes de IA, implementando a especificação em [sp
 
 ## Estado atual
 
-O projeto concluiu as fases **F00** ([PR #1](https://github.com/Gabrielnasan/MCPMemory/pull/1)), **F01** ([PR #5](https://github.com/Gabrielnasan/MCPMemory/pull/5)), **F02** ([PR #6](https://github.com/Gabrielnasan/MCPMemory/pull/6)), **F03** ([PR #7](https://github.com/Gabrielnasan/MCPMemory/pull/7)), **F04** ([PR #8](https://github.com/Gabrielnasan/MCPMemory/pull/8)), **F05** ([PR #9](https://github.com/Gabrielnasan/MCPMemory/pull/9)) e **F06** ([PR #10](https://github.com/Gabrielnasan/MCPMemory/pull/10)), e encontra-se na fase **F07 — Skills nativas, Hooks e instalador assistido (Claude Code e Codex)** (`feat/agent-integrations`):
+O projeto concluiu as fases **F00**–**F06**, abriu **F07** ([PR #12](https://github.com/Gabrielnasan/MCPMemory/pull/12)) e encontra-se na fase **F08 — Busca textual padrão (PostgreSQL `tsvector` + SQLite FTS5)** (`feat/text-search`):
 
 - Pacote base leve do cliente (`mcpmemory`) desacoplado do extra opcional de servidor (`mcpmemory[server]`).
 - Camada de domínio pura (`src/mcpmemory/domain/`) para identidade, papéis (`reader`, `collaborator`, `owner`), projetos, tokens pessoais (`mem_pat_...` com hash SHA-256), operações (`create`/`update`/`delete`), chaves exclusivas e `source_refs`.
