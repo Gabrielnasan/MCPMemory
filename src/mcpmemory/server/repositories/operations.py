@@ -142,12 +142,12 @@ def _insert_version_event_receipt_jobs(
                 INSERT INTO memory_versions (
                     project_id, generation, memory_id, version, event_rev, author_id,
                     memory_type, title, body, components, task, branch, commit_sha,
-                    exclusive_key, source_refs, purged_at
+                    exclusive_key, source_refs, search_tsv, purged_at
                 )
                 VALUES (
                     :project_id, :generation, :memory_id, :version, :event_rev, :author_id,
                     :memory_type, NULL, NULL, '[]'::jsonb, NULL, NULL, NULL,
-                    NULL, '[]'::jsonb, now()
+                    NULL, '[]'::jsonb, NULL, now()
                 )
                 """
             ),
@@ -170,12 +170,21 @@ def _insert_version_event_receipt_jobs(
                 INSERT INTO memory_versions (
                     project_id, generation, memory_id, version, event_rev, author_id,
                     memory_type, title, body, components, task, branch, commit_sha,
-                    exclusive_key, source_refs
+                    exclusive_key, source_refs, search_tsv
                 )
                 VALUES (
                     :project_id, :generation, :memory_id, :version, :event_rev, :author_id,
                     :memory_type, :title, :body, CAST(:components AS jsonb),
-                    :task, :branch, :commit_sha, :exclusive_key, CAST(:source_refs AS jsonb)
+                    :task, :branch, :commit_sha, :exclusive_key, CAST(:source_refs AS jsonb),
+                    setweight(to_tsvector('simple', COALESCE(:title, '')), 'A')
+                    || setweight(
+                        to_tsvector(
+                            'simple',
+                            COALESCE(:components_text, '') || ' ' || COALESCE(:task, '')
+                        ),
+                        'B'
+                    )
+                    || setweight(to_tsvector('simple', COALESCE(:body, '')), 'C')
                 )
                 """
             ),
@@ -190,6 +199,7 @@ def _insert_version_event_receipt_jobs(
                 "title": payload.title,
                 "body": payload.body,
                 "components": json.dumps(list(payload.components), ensure_ascii=False),
+                "components_text": " ".join(payload.components),
                 "task": payload.task,
                 "branch": payload.branch,
                 "commit_sha": payload.commit,
@@ -679,6 +689,7 @@ def submit_operation(
                     commit_sha = NULL,
                     exclusive_key = NULL,
                     source_refs = '[]'::jsonb,
+                    search_tsv = NULL,
                     purged_at = COALESCE(purged_at, now())
                 WHERE project_id = :project_id
                   AND generation = :generation

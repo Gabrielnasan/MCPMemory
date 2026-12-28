@@ -133,6 +133,8 @@ TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
                 "task": {"type": "string"},
                 "author": {"type": "string"},
                 "memory_type": {"type": "string"},
+                "since": {"type": "string"},
+                "until": {"type": "string"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 100},
             },
             "required": ["query"],
@@ -490,6 +492,8 @@ class McpMemoryServer:
                     task=_opt_str_arg(arguments.get("task")),
                     author=_opt_str_arg(arguments.get("author")),
                     memory_type=_opt_str_arg(arguments.get("memory_type")),
+                    since=_opt_str_arg(arguments.get("since")),
+                    until=_opt_str_arg(arguments.get("until")),
                     limit=int(arguments.get("limit", 20)),
                 )
                 return wrap_untrusted_memory(
@@ -511,6 +515,7 @@ class McpMemoryServer:
                                 "version": h.current_version,
                                 "rev": h.event_rev,
                                 "applied_rev": h.applied_rev,
+                                "source": h.source,
                                 "match_reason": h.match_reason,
                             }
                             for h in hits

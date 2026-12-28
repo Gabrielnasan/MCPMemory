@@ -42,7 +42,8 @@ Authorization: Bearer mem_pat_<segredo>
 | `POST` | `/v1/projects/{project_id}/operations` | Bearer | Acrescenta operação (`create`, `update`, `delete`) serializada com `SELECT ... FOR UPDATE`. Suporta `exclusive_key`, `source_refs`, `expected_version` condicional e tombstones com expurgo retroativo de conteúdo. Repetição idêntica devolve `200`; conflitos retornam `409` (`version_conflict`, `stale_base`, `key_conflict`, `item_exists`, `item_deleted`, `idempotency_mismatch`). | `201`, `200`, `400`, `401`, `403`, `404`, `409` |
 | `GET` | `/v1/projects/{project_id}/memories/{memory_id}` | Bearer | Consulta a projeção vigente (ou tombstone sem conteúdo) de uma memória visível ao membro. | `200`, `401`, `404` |
 | `GET` | `/v1/projects/{project_id}/events` | Bearer | Lista eventos ordenados no intervalo `(after, until]` (`generation`, `after`, `until`, `limit`), incluindo eventos do próprio autor e tombstones sem texto, com `next_after` e `has_more`. | `200`, `400`, `401`, `404`, `409` |
+| `GET` | `/v1/projects/{project_id}/search` | Bearer | Busca textual padrão (`tsvector` ponderado `'simple'` + prioridade para UUID, tarefa e símbolo exato) com filtros `component`, `task`, `author`, `type`, `since`, `until` e `limit`, sem IA ou vetores. | `200`, `400`, `401`, `404` |
 
 ## Contratos planejados
 
-- **F05–F12:** busca textual, grafo (`relations`/`impact`), administração de projetos, exportação JSONL, SSE e fotografias consistentes.
+- **F09–F12:** grafo (`relations`/`impact`), administração de projetos, exportação JSONL, SSE e fotografias consistentes.

@@ -211,3 +211,39 @@ class MemoryApiClient:
         if not isinstance(data, dict):
             raise DomainError("invalid_response", "Resposta inesperada de /events.")
         return data
+
+    def search_memories(
+        self,
+        project_id: UUID,
+        *,
+        query: str,
+        component: str | None = None,
+        task: str | None = None,
+        author: str | None = None,
+        memory_type: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        """Run deterministic full-text / exact-symbol search on the remote project."""
+        params: dict[str, str] = {"q": query, "limit": str(limit)}
+        if component:
+            params["component"] = component
+        if task:
+            params["task"] = task
+        if author:
+            params["author"] = author
+        if memory_type:
+            params["type"] = memory_type
+        if since:
+            params["since"] = since
+        if until:
+            params["until"] = until
+        data = self._request_json(
+            "GET",
+            f"/v1/projects/{project_id}/search",
+            params=params,
+        )
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada de /search.")
+        return data
