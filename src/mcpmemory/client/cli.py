@@ -117,6 +117,52 @@ def _add_project_subcommands(parent_parser: argparse.ArgumentParser) -> None:
     add_member_parser.add_argument("--workspace-id", default=None)
     add_member_parser.add_argument("--json", action="store_true", dest="as_json")
 
+    rm_member_parser = project_subs.add_parser(
+        "remove-member",
+        help="Revoga imediatamente o acesso de um membro do projeto.",
+    )
+    rm_member_parser.add_argument("project")
+    rm_member_parser.add_argument("username")
+    rm_member_parser.add_argument("--workspace-id", default=None)
+    rm_member_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    for act, help_txt in (
+        ("archive", "Arquiva o projeto bloqueando novas escritas."),
+        ("clear", "Limpa o histórico do projeto elevando a geração e zerando revisões."),
+        ("delete", "Exclui permanentemente o projeto (UUID nunca é reutilizado)."),
+    ):
+        p = project_subs.add_parser(act, help=help_txt)
+        p.add_argument("project")
+        p.add_argument("--confirm-name", required=True)
+        p.add_argument("--confirm-id", required=True)
+        p.add_argument("--workspace-id", default=None)
+        p.add_argument("--json", action="store_true", dest="as_json")
+
+    restore_parser = project_subs.add_parser(
+        "restore",
+        help="Restaura um projeto arquivado para o estado ativo.",
+    )
+    restore_parser.add_argument("project")
+    restore_parser.add_argument("--workspace-id", default=None)
+    restore_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    export_parser = project_subs.add_parser(
+        "export",
+        help="Exporta memórias ativas e vínculos confirmados em formato JSONL.",
+    )
+    export_parser.add_argument("project")
+    export_parser.add_argument("--output", default=None)
+    export_parser.add_argument("--workspace-id", default=None)
+
+    import_parser = project_subs.add_parser(
+        "import",
+        help="Importa JSONL remapeando pontas de relações e reportando órfãs.",
+    )
+    import_parser.add_argument("project")
+    import_parser.add_argument("--input", dest="input_path", required=True)
+    import_parser.add_argument("--workspace-id", default=None)
+    import_parser.add_argument("--json", action="store_true", dest="as_json")
+
 
 def _add_private_subcommands(parent_parser: argparse.ArgumentParser) -> None:
     priv_subs = parent_parser.add_subparsers(dest="private_action", metavar="<action>")
@@ -513,6 +559,15 @@ def build_parser() -> argparse.ArgumentParser:
     hook_parser.add_argument("--agent", required=True, choices=list(SUPPORTED_AGENTS))
     hook_parser.add_argument("--dir", dest="workspace_dir", default=None)
     hook_parser.add_argument("--session-id", default=None)
+
+    watch_parser = subparsers.add_parser(
+        "watch",
+        help="Escuta avisos leves de revisão via SSE com fallback automático para polling.",
+    )
+    watch_parser.add_argument("--max-events", type=int, default=1)
+    watch_parser.add_argument("--max-seconds", type=float, default=5.0)
+    watch_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    watch_parser.add_argument("--json", action="store_true", dest="as_json")
 
     help_parser = subparsers.add_parser("help", help="Exibe ajuda dos subcomandos disponíveis.")
     help_parser.add_argument("--dir", dest="workspace_dir", default=None)
@@ -1004,6 +1059,73 @@ def _cmd_projects(args: argparse.Namespace, client_factory: ClientFactory) -> in
             print(
                 f"Membro atualizado em {project['slug']}: "
                 f"{member['username']} role={member['role']}"
+            )
+            return 0
+
+        if action == "remove-member":
+            project = resolve_remote_project(client, args.project, workspace_id=workspace_id)
+            res = client.remove_project_member(UUID(str(project["id"])), args.username)
+            if as_json:
+                print(json.dumps(res))
+                return 0
+            print(f"Membro removido de {project['slug']}: {args.username}")
+            return 0
+
+        if action in {"archive", "clear", "delete"}:
+            project = resolve_remote_project(client, args.project, workspace_id=workspace_id)
+            pid = UUID(str(project["id"]))
+            confirm_id = _parse_uuid(args.confirm_id, field_name="confirm-id")
+            if action == "archive":
+                res = client.archive_project(
+                    pid, confirm_name=args.confirm_name, confirm_project_id=confirm_id
+                )
+            elif action == "clear":
+                res = client.clear_project(
+                    pid, confirm_name=args.confirm_name, confirm_project_id=confirm_id
+                )
+            else:
+                res = client.delete_project(
+                    pid, confirm_name=args.confirm_name, confirm_project_id=confirm_id
+                )
+            if as_json:
+                print(json.dumps(res))
+                return 0
+            print(
+                f"Ação '{action}' concluída em {res['slug']} ({res['project_id']}): "
+                f"state={res['state']} gen={res['generation']} head={res['head_rev']}."
+            )
+            return 0
+
+        if action == "restore":
+            project = resolve_remote_project(client, args.project, workspace_id=workspace_id)
+            res = client.restore_project(UUID(str(project["id"])))
+            if as_json:
+                print(json.dumps(res))
+                return 0
+            print(f"Projeto restaurado: {res['slug']} (state={res['state']}).")
+            return 0
+
+        if action == "export":
+            project = resolve_remote_project(client, args.project, workspace_id=workspace_id)
+            jsonl_text = client.export_project_jsonl(UUID(str(project["id"])))
+            if args.output:
+                Path(args.output).write_text(jsonl_text, encoding="utf-8")
+                print(f"Exportação JSONL salva em {args.output}.")
+            else:
+                sys.stdout.write(jsonl_text)
+            return 0
+
+        if action == "import":
+            project = resolve_remote_project(client, args.project, workspace_id=workspace_id)
+            jsonl_text = Path(args.input_path).read_text(encoding="utf-8")
+            report = client.import_project_jsonl(UUID(str(project["id"])), jsonl_text)
+            if as_json:
+                print(json.dumps(report))
+                return 0
+            print(
+                f"Importação concluída: memórias={report['imported_memories']} "
+                f"relações={report['imported_relations']} "
+                f"órfãs={len(report['orphan_relations'])}."
             )
             return 0
 
@@ -2062,6 +2184,33 @@ def _cmd_hook(args: argparse.Namespace, client_factory: ClientFactory) -> int:
     return outcome.exit_code
 
 
+def _cmd_watch(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    directory = _parse_dir(args.workspace_dir)
+    creds = load_credentials()
+    with (
+        LocalMemoryStore() as store,
+        client_factory(creds.server_url, creds.token, creds.ca_cert) as client,
+    ):
+        binding = store.resolve_binding(directory)
+        cursor = store.get_or_init_cursor(binding)
+        mode, events = client.poll_or_stream_updates(
+            binding.project_id,
+            generation=binding.generation,
+            after=cursor.applied_rev,
+            max_events=args.max_events,
+            max_seconds=args.max_seconds,
+        )
+        for item in events:
+            if item.get("event") == "revoked":
+                store.invalidate_revoked_mirror(binding)
+                break
+    if args.as_json:
+        print(json.dumps({"transport": mode, "events": events}))
+        return 0
+    print(f"Watch ({mode}): {len(events)} evento(s) recebido(s).")
+    return 0
+
+
 def _cmd_help(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     parser.print_help()
     print("\nSubcomandos unificados no chat (Skills Claude Code / Codex):")
@@ -2143,6 +2292,8 @@ def main(
             )
         if args.command == "hook":
             return _cmd_hook(args, resolved_factory)
+        if args.command == "watch":
+            return _cmd_watch(args, resolved_factory)
         if args.command == "help":
             return _cmd_help(parser, args)
         parser.print_help()

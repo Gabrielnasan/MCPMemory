@@ -9,7 +9,7 @@ Memória colaborativa para agentes de IA, implementando a especificação em [sp
 
 ## Estado atual
 
-O projeto concluiu as fases **F00**–**F09** (último merge: **F09** [PR #14](https://github.com/Gabrielnasan/MCPMemory/pull/14) em `e3ad955`) e encontra-se na fase **F10 — Alternância segura entre projetos (`connect` e `switch`)** (`feat/project-switching`):
+O projeto concluiu as fases **F00**–**F09**, abriu **F10** ([PR #15](https://github.com/Gabrielnasan/MCPMemory/pull/15)) e encontra-se na fase **F11 — Ciclo de vida, revogação, exportação JSONL e notificações SSE** (`feat/project-lifecycle-sse`):
 
 - Pacote base leve do cliente (`mcpmemory`) desacoplado do extra opcional de servidor (`mcpmemory[server]`).
 - Camada de domínio pura (`src/mcpmemory/domain/`) para identidade, papéis (`reader`, `collaborator`, `owner`), projetos, tokens pessoais (`mem_pat_...` com hash SHA-256), operações (`create`/`update`/`delete`), chaves exclusivas e `source_refs`.

@@ -2364,6 +2364,84 @@ class LocalMemoryStore:
         ).fetchone()
         return _shared_memory_from_row(row) if row is not None else None
 
+    def invalidate_revoked_mirror(self, binding: DirectoryBinding) -> None:
+        """Clear shared mirror, relations and sessions after revocation; keep private notes."""
+        now = _utc_now_iso()
+        scope = (
+            binding.server_key,
+            binding.account_username,
+            str(binding.project_id),
+        )
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                DELETE FROM shared_memories
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                scope,
+            )
+            conn.execute(
+                """
+                DELETE FROM shared_events
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                scope,
+            )
+            conn.execute(
+                """
+                DELETE FROM shared_memories_fts
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                scope,
+            )
+            conn.execute(
+                """
+                DELETE FROM shared_relations
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                scope,
+            )
+            conn.execute(
+                """
+                DELETE FROM session_reviews
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                scope,
+            )
+            conn.execute(
+                """
+                DELETE FROM session_state
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                scope,
+            )
+            conn.execute(
+                """
+                UPDATE outbox_operations
+                SET state = ?, conflict_code = ?, conflict_message = ?, updated_at = ?
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                    AND state IN ('approved', 'published_pending_sync')
+                """,
+                (
+                    OutboxState.QUARANTINED.value,
+                    "access_revoked_or_reset",
+                    (
+                        "Acesso revogado ou geração do projeto reiniciada; "
+                        "operação não será reenviada."
+                    ),
+                    now,
+                    *scope,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE sync_cursors
+                SET applied_rev = 0, last_known_head = 0, updated_at = ?
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                (now, *scope),
+            )
+
     def get_session_reviewed_rev(
         self,
         binding: DirectoryBinding,

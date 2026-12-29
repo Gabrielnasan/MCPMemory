@@ -21,8 +21,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
 | F07 | Skills nativas, Hooks e instalador (Claude Code e Codex) | P1 | F06 | T07, T16, testes de integração por agente, invariante `off` | Em revisão | `feat/agent-integrations` ([PR #12](https://github.com/Gabrielnasan/MCPMemory/pull/12)) |
 | F08 | Busca textual padrão (PostgreSQL + SQLite FTS5) | P1 | F04 | T14, T15 | Em revisão | `feat/text-search` ([PR #13](https://github.com/Gabrielnasan/MCPMemory/pull/13)) |
 | F09 | Grafo explícito de conhecimento e análise de impacto | P1 | F04 | T17, T18, T19 | Concluído | `feat/knowledge-graph` ([PR #14](https://github.com/Gabrielnasan/MCPMemory/pull/14)) |
-| F10 | Alternância segura entre projetos (`switch`, `connect`) | P1 | F05 | T12 (troca) | Em revisão | `feat/project-switching` |
-| F11 | Ciclo de vida, revogação, exportação e notificações SSE | P1 | F09, F10 | T11, T12, T13 | Pendente | `feat/project-lifecycle-sse` |
+| F10 | Alternância segura entre projetos (`switch`, `connect`) | P1 | F05 | T12 (troca) | Em revisão | `feat/project-switching` ([PR #15](https://github.com/Gabrielnasan/MCPMemory/pull/15)) |
+| F11 | Ciclo de vida, revogação, exportação e notificações SSE | P1 | F09, F10 | T11, T12, T13 | Em revisão | `feat/project-lifecycle-sse` |
 | F12 | Recuperação por fotografia consistente e restore testado | P2 | F09, F11 | T05 (variações), restore isolado de backup | Pendente | `feat/snapshot-and-restore` |
 | F13 | Busca híbrida opcional (embeddings locais + *idle unload* + RRF) | P2 | F08 | T14 (vetor ausente), liberação de memória, benchmark | Pendente | `feat/hybrid-search` |
 | F14 | Benchmark VPS 1 vCPU / 1 GB RAM, endurecimento e release v1.0 | P1 (final) | F00–F12 (F13 opcional) | T01–T19, testes por agente, carga 1 vCPU / 1 GB RAM | Pendente | `release/v1.0` |
@@ -187,7 +187,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Arquivo do repositório pode sugerir um UUID, mas nunca trocar servidor nem enviar dados autonomamente.
 - **Testes necessários:** Parte de troca de projeto de **T12** e testes com dois terminais simultâneos.
 - **Status de implementação:** Em revisão.
-- **Branch / PR:** `feat/project-switching`.
+- **Branch / PR:** `feat/project-switching` / [PR #15](https://github.com/Gabrielnasan/MCPMemory/pull/15).
 
 ### F11 — Ciclo de vida, revogação, exportação JSONL e notificações SSE
 
@@ -199,8 +199,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Remoção de membro encerra paginação e streaming SSE imediatamente.
   - Exportação/importação JSONL remapeia relações e mantém vínculos órfãos fora do grafo ativo.
 - **Testes necessários:** **T11**, **T12**, **T13** e testes de idempotência do worker e fallback de polling.
-- **Status de implementação:** Pendente.
-- **Branch / PR:** `feat/project-lifecycle-sse` (ainda não criada).
+- **Status de implementação:** Em revisão.
+- **Branch / PR:** `feat/project-lifecycle-sse`.
 
 ---
 
