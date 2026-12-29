@@ -200,7 +200,7 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Exportação/importação JSONL remapeia relações e mantém vínculos órfãos fora do grafo ativo.
 - **Testes necessários:** **T11**, **T12**, **T13** e testes de idempotência do worker e fallback de polling.
 - **Status de implementação:** Em revisão.
-- **Branch / PR:** `feat/project-lifecycle-sse`.
+- **Branch / PR:** `feat/project-lifecycle-sse` / [PR #16](https://github.com/Gabrielnasan/MCPMemory/pull/16).
 
 ---
 
@@ -216,8 +216,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Falha na montagem da fotografia descarta a cópia temporária sem corromper o espelho local.
   - Restauração em PostgreSQL isolado valida integridade e não ressuscita dados excluídos.
 - **Testes necessários:** Variações de **T05** (recuperação por snapshot) e teste automatizado de backup + exclusão + restauração isolada.
-- **Status de implementação:** Pendente.
-- **Branch / PR:** `feat/snapshot-and-restore` (ainda não criada).
+- **Status de implementação:** Em revisão.
+- **Branch / PR:** `feat/snapshot-and-restore`.
 
 ### F13 — Busca híbrida opcional (embeddings locais sob demanda + *idle unload* + RRF)
 

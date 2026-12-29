@@ -53,4 +53,10 @@ Authorization: Bearer mem_pat_<segredo>
 
 ## Contratos planejados
 
-- **F12:** fotografias consistentes (`GET /v1/projects/{project_id}/snapshot`).
+### `GET /v1/projects/{project_id}/snapshot` (F12 — somente leitura)
+
+Retorna uma fotografia consistente da geração atual do projeto na revisão `snapshot_rev = head_rev`, em transação única protegida por RLS:
+
+- Inclui `project_id`, `generation`, `snapshot_rev`, `project_state`, `memories` (versões vigentes e tombstones sem conteúdo), `relations` e `snapshot_digest` (SHA-256 canônico).
+- O servidor **nunca** aceita envio de fotografia pelo cliente (`POST`/`PUT` retornam `405 Method Not Allowed`).
+- O cliente (`mem pull --from-snapshot` / `mem sync --from-snapshot`) valida o digest antes de substituir atomicamente apenas o espelho compartilhado, preservando notas privadas e `outbox_operations` e exigindo nova confirmação de revisão em cada sessão.

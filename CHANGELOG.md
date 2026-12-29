@@ -8,7 +8,11 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ### Adicionado
 
-- **F11 (`feat/project-lifecycle-sse`):**
+- **F12 (`feat/snapshot-and-restore`):**
+  - Helper puro de domínio `compute_snapshot_digest` (`src/mcpmemory/domain/snapshot.py`) e endpoint somente leitura `GET /v1/projects/{project_id}/snapshot` (`src/mcpmemory/server/repositories/snapshot.py`) retornando memórias vigentes, tombstones e relações da geração atual com SHA-256 canônico sob RLS.
+  - Instalação atômica local `LocalMemoryStore.install_consistent_snapshot`, `bootstrap_from_snapshot` e flag `--from-snapshot` em `mem pull` e `mem sync`, validando o digest antes de qualquer mutação, preservando `private_notes`/`outbox_operations` e exigindo nova confirmação de revisão em cada sessão (**T05**).
+  - Módulo `src/mcpmemory/server/backup_restore.py`, comandos `mem-server-admin export-tombstones`, `reapply-lifecycle` e `verify-purged`, e script `docker/backup/restore.sh` validados em restauração isolada entre dois bancos PostgreSQL 17 sem ressurreição de dados excluídos ou limpos.
+- **F11 (`feat/project-lifecycle-sse`, PR #16):**
   - Migração Alembic `0007_lifecycle_inbox_and_sse` com `project_lifecycle_log`, `inbox_notifications`, `app_is_project_owner_membership` (permitindo *soft-delete* pelo `owner` sob RLS `mem_app` sem expor projetos já excluídos) e políticas `DELETE` de `owner`.
   - Administração de ciclo de vida (`archive`, `restore`, `clear`, `delete`, `remove-member`), exportação/importação JSONL com remapeamento de relações e relatório de órfãs, worker idempotente de `jobs` (`FOR UPDATE SKIP LOCKED`), caixa de entrada persistente e stream SSE leve (`/stream`) com fallback para polling (`mem watch`).
   - Invalidação automática do espelho local (`invalidate_revoked_mirror`) em revogação ou troca de geração preservando notas privadas (**T11**, **T12**, **T13**).

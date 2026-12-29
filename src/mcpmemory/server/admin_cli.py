@@ -68,6 +68,24 @@ def _build_parser() -> argparse.ArgumentParser:
     revoke = subparsers.add_parser("revoke-token", help="Revoga tokens pelo prefixo.")
     revoke.add_argument("--prefix", required=True)
 
+    exp_tomb = subparsers.add_parser(
+        "export-tombstones",
+        help="Exporta ledger JSON de limpezas, exclusões de projeto e memórias removidas.",
+    )
+    exp_tomb.add_argument("--output", default=None)
+
+    reapply = subparsers.add_parser(
+        "reapply-lifecycle",
+        help="Reaplica de forma idempotente limpezas e exclusões após restauração isolada.",
+    )
+    reapply.add_argument("--ledger", required=True)
+
+    verify = subparsers.add_parser(
+        "verify-purged",
+        help="Verifica ausência de conteúdo ou jobs residuais em itens/projetos excluídos.",
+    )
+    verify.add_argument("--json", action="store_true", dest="as_json")
+
     return parser
 
 
@@ -283,6 +301,70 @@ def _cmd_revoke_token(args: argparse.Namespace, database_url: str) -> int:
     return 0
 
 
+def _cmd_export_tombstones(args: argparse.Namespace, database_url: str) -> int:
+    from pathlib import Path
+
+    from mcpmemory.server.backup_restore import export_lifecycle_ledger
+
+    create_engine, _text = _load_sqlalchemy()
+    engine = create_engine(database_url)
+    try:
+        with engine.connect() as conn:
+            ledger = export_lifecycle_ledger(conn)
+    finally:
+        engine.dispose()
+
+    rendered = json.dumps(ledger, ensure_ascii=False, indent=2)
+    if args.output:
+        Path(args.output).write_text(rendered + "\n", encoding="utf-8")
+        print(f"Ledger exportado para {args.output}.")
+    else:
+        print(rendered)
+    return 0
+
+
+def _cmd_reapply_lifecycle(args: argparse.Namespace, database_url: str) -> int:
+    from pathlib import Path
+
+    from mcpmemory.server.backup_restore import reapply_lifecycle_ledger
+
+    ledger = json.loads(Path(args.ledger).read_text(encoding="utf-8"))
+    if not isinstance(ledger, dict):
+        msg = "Arquivo de ledger deve conter um objeto JSON."
+        raise ValueError(msg)
+
+    create_engine, _text = _load_sqlalchemy()
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as conn:
+            summary = reapply_lifecycle_ledger(conn, ledger)
+    finally:
+        engine.dispose()
+
+    print(json.dumps(summary))
+    return 0
+
+
+def _cmd_verify_purged(args: argparse.Namespace, database_url: str) -> int:
+    from mcpmemory.server.backup_restore import verify_purged_derivatives
+
+    create_engine, _text = _load_sqlalchemy()
+    engine = create_engine(database_url)
+    try:
+        with engine.connect() as conn:
+            report = verify_purged_derivatives(conn)
+    finally:
+        engine.dispose()
+
+    has_violations = any(count > 0 for count in report.values())
+    if args.as_json:
+        print(json.dumps({"clean": not has_violations, "violations": report}))
+    else:
+        status_label = "LIMPO" if not has_violations else "VIOLAÇÕES ENCONTRADAS"
+        print(f"Verificação de expurgo: {status_label} {report}")
+    return 1 if has_violations else 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run server administration CLI."""
     parser = _build_parser()
@@ -295,6 +377,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_issue_token(args, database_url)
         if args.command == "revoke-token":
             return _cmd_revoke_token(args, database_url)
+        if args.command == "export-tombstones":
+            return _cmd_export_tombstones(args, database_url)
+        if args.command == "reapply-lifecycle":
+            return _cmd_reapply_lifecycle(args, database_url)
+        if args.command == "verify-purged":
+            return _cmd_verify_purged(args, database_url)
         parser.print_help()
         return 2
     except (DomainError, RuntimeError, ValueError) as exc:

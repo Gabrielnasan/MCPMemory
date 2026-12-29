@@ -354,3 +354,54 @@ class InboxAckRequest(BaseModel):
     """Identifiers of inbox notifications to mark as delivered."""
 
     notification_ids: list[UUID] = Field(default_factory=list, max_length=200)
+
+
+class SnapshotMemoryItem(BaseModel):
+    """Current-version memory item (or purged tombstone) included in a consistent snapshot."""
+
+    memory_id: UUID
+    current_version: int = Field(ge=1)
+    event_rev: int = Field(ge=1)
+    author_id: UUID
+    author_username: str
+    memory_type: str
+    title: str | None
+    body: str | None
+    components: list[str]
+    task: str | None
+    branch: str | None
+    commit_sha: str | None
+    exclusive_key: str | None
+    source_refs: list[str]
+    state: str
+    updated_at: str
+
+
+class SnapshotRelationItem(BaseModel):
+    """Relation record (or purged tombstone) included in a consistent snapshot."""
+
+    relation_id: UUID
+    current_version: int = Field(ge=1)
+    source_id: UUID
+    source_version: int = Field(ge=1)
+    relation_type: str
+    target_id: UUID
+    target_version: int = Field(ge=1)
+    evidence: str | None
+    author_username: str
+    event_rev: int = Field(ge=1)
+    state: str
+    purged_at: str | None
+    updated_at: str
+
+
+class ProjectSnapshotResponse(BaseModel):
+    """Read-only consistent project snapshot with SHA-256 integrity digest."""
+
+    project_id: UUID
+    generation: int = Field(ge=1)
+    snapshot_rev: int = Field(ge=0)
+    project_state: str
+    memories: list[SnapshotMemoryItem]
+    relations: list[SnapshotRelationItem]
+    snapshot_digest: str = Field(min_length=64, max_length=64)
