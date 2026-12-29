@@ -8,7 +8,10 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ### Adicionado
 
-- **F09 (`feat/knowledge-graph`):**
+- **F10 (`feat/project-switching`):**
+  - Alternância segura por diretório (`src/mcpmemory/client/project_switch.py`, `mem switch`) exigindo sessão nova/limpa, preservando filas e cursores do projeto anterior isolados no SQLite e mantendo dois terminais simultâneos independentes (**T12**).
+  - Leitura segura de sugestão de UUID no repositório (`.mcpmemory.json` / `.mcpmemory-project`) via `mem connect --accept-suggestion`, ignorando e alertando sobre campos não confiáveis (`server_url`, `token`, `auto_share`) e destaque do projeto vinculado em `mem projects list`.
+- **F09 (`feat/knowledge-graph`, PR #14 / `e3ad955`):**
   - Grafo explícito e versionado em SQL sem GraphRAG/IA (`src/mcpmemory/graph/models.py`, `traversal.py`, `sqlite_queries.py`), tipo `MemoryType.RELATION` preservando fingerprints canônicos de não-relações.
   - Migração Alembic `0006_knowledge_graph_relations` (`relations` com unicidade ativa, índices de origem/destino, check anti-autorreferência e RLS), validação das duas pontas e versões em `submit_operation`, invalidação (`needs_revalidation`) ao editar ponta e expurgo em cascata ao remover ponta.
   - Endpoints `GET /v1/projects/{id}/memories/{mid}/relations` e `.../impact`, migração SQLite `v4→v5` (`shared_relations`), comandos CLI `mem link`, `mem graph`, `mem impact` e integração real no MCP `get_relations` / `get_impact`.

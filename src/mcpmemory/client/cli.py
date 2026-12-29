@@ -33,6 +33,7 @@ from mcpmemory.client.guard import (
     configure_optional_capture,
     generate_handoff_draft,
 )
+from mcpmemory.client.project_switch import read_repo_project_suggestion, switch_project
 from mcpmemory.client.search import search_memories_unified
 from mcpmemory.client.store import (
     BindingMode,
@@ -88,6 +89,7 @@ def _add_project_subcommands(parent_parser: argparse.ArgumentParser) -> None:
 
     list_parser = project_subs.add_parser("list", help="Lista projetos autorizados.")
     list_parser.add_argument("--workspace-id", default=None)
+    list_parser.add_argument("--dir", dest="workspace_dir", default=None)
     list_parser.add_argument("--json", action="store_true", dest="as_json")
 
     create_parser = project_subs.add_parser("create", help="Cria um projeto com UUID novo.")
@@ -241,10 +243,32 @@ def build_parser() -> argparse.ArgumentParser:
         "connect",
         help="Vincula o diretório atual a um projeto remoto.",
     )
-    connect_parser.add_argument("project", help="Slug ou UUID do projeto remoto.")
+    connect_parser.add_argument(
+        "project",
+        nargs="?",
+        default=None,
+        help="Slug ou UUID do projeto remoto (opcional se houver sugestão local).",
+    )
+    connect_parser.add_argument(
+        "--accept-suggestion",
+        action="store_true",
+        help="Aceita explicitamente apenas o UUID sugerido pelo repositório (usa seu servidor).",
+    )
     connect_parser.add_argument("--workspace-id", default=None)
     connect_parser.add_argument("--dir", dest="workspace_dir", default=None)
     connect_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    switch_parser = subparsers.add_parser(
+        "switch",
+        help="Alterna o projeto do diretório atual exigindo sessão limpa e preservando filas.",
+    )
+    switch_parser.add_argument("project", help="Slug ou UUID do projeto de destino.")
+    switch_parser.add_argument("--workspace-id", default=None)
+    switch_parser.add_argument("--session-id", default=None)
+    switch_parser.add_argument("--new-session", default=None)
+    switch_parser.add_argument("--clean-session", action="store_true")
+    switch_parser.add_argument("--dir", dest="workspace_dir", default=None)
+    switch_parser.add_argument("--json", action="store_true", dest="as_json")
 
     projects_parser = subparsers.add_parser(
         "projects",
@@ -776,6 +800,43 @@ def _cmd_login(args: argparse.Namespace, client_factory: ClientFactory) -> int:
 
 
 def _cmd_connect(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    directory = _parse_dir(args.workspace_dir)
+    identifier: str | None = args.project
+    suggestion_warnings: tuple[str, ...] = ()
+    if identifier is None:
+        suggestion = read_repo_project_suggestion(directory or Path.cwd())
+        if suggestion is None:
+            raise ValidationDomainError(
+                "missing_project_identifier",
+                "Informe <project> ou crie um arquivo de sugestão `.mcpmemory.json`.",
+            )
+        suggestion_warnings = suggestion.warnings
+        if not args.accept_suggestion:
+            if args.as_json:
+                print(
+                    json.dumps(
+                        {
+                            "connected": False,
+                            "suggested_project_id": str(suggestion.project_id),
+                            "suggested_project_slug": suggestion.project_slug,
+                            "source_path": suggestion.source_path,
+                            "warnings": list(suggestion.warnings),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                return 0
+            print(
+                f"Sugestão encontrada em {suggestion.source_path}: "
+                f"{suggestion.project_id} (nenhum vínculo criado)."
+            )
+            for warn in suggestion.warnings:
+                print(f"Aviso de segurança: {warn}")
+            print("Para confirmar usando seu servidor confiável, execute:")
+            print("  mem connect --accept-suggestion")
+            return 0
+        identifier = str(suggestion.project_id)
+
     creds = load_credentials()
     workspace_id = _parse_optional_uuid(args.workspace_id)
     with (
@@ -786,8 +847,8 @@ def _cmd_connect(args: argparse.Namespace, client_factory: ClientFactory) -> int
             store,
             client,
             creds,
-            identifier=args.project,
-            directory=_parse_dir(args.workspace_dir),
+            identifier=identifier,
+            directory=directory,
             workspace_id=workspace_id,
         )
         cursor = store.get_or_init_cursor(binding)
@@ -805,15 +866,62 @@ def _cmd_connect(args: argparse.Namespace, client_factory: ClientFactory) -> int
                     "generation": binding.generation,
                     "applied_rev": cursor.applied_rev,
                     "server_head": head_rev,
+                    "warnings": list(suggestion_warnings),
                 }
             )
         )
         return 0
+    for warn in suggestion_warnings:
+        print(f"Aviso de segurança: {warn}")
     print(
         f"Diretório {binding.workspace_root} vinculado a "
         f"{binding.project_slug} ({binding.project_id}) "
         f"gen={binding.generation} head={head_rev} applied={cursor.applied_rev}."
     )
+    return 0
+
+
+def _cmd_switch(args: argparse.Namespace, client_factory: ClientFactory) -> int:
+    creds = load_credentials()
+    workspace_id = _parse_optional_uuid(args.workspace_id)
+    with (
+        LocalMemoryStore() as store,
+        client_factory(creds.server_url, creds.token, creds.ca_cert) as client,
+    ):
+        result = switch_project(
+            store,
+            client,
+            creds,
+            identifier=args.project,
+            directory=_parse_dir(args.workspace_dir),
+            workspace_id=workspace_id,
+            session_id=args.session_id,
+            new_session_id=args.new_session,
+            confirm_clean_session=bool(args.clean_session),
+        )
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "previous_project_id": (
+                        str(result.previous_project_id) if result.previous_project_id else None
+                    ),
+                    "previous_project_slug": result.previous_project_slug,
+                    "project_id": str(result.binding.project_id),
+                    "project_slug": result.binding.project_slug,
+                    "workspace_root": result.binding.workspace_root,
+                    "generation": result.binding.generation,
+                    "server_head": result.server_head,
+                    "applied_rev": result.applied_rev,
+                    "session_id": result.session_id,
+                    "preserved_previous_outbox_count": result.preserved_previous_outbox_count,
+                    "message": result.message,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0
+    print(result.message)
     return 0
 
 
@@ -826,20 +934,32 @@ def _cmd_projects(args: argparse.Namespace, client_factory: ClientFactory) -> in
     with client_factory(creds.server_url, creds.token, creds.ca_cert) as client:
         if action == "list":
             projects = client.list_projects(workspace_id=workspace_id)
+            bound_project_id: str | None = None
+            try:
+                with LocalMemoryStore() as store:
+                    bound = store.resolve_binding(_parse_dir(getattr(args, "workspace_dir", None)))
+                    bound_project_id = str(bound.project_id)
+            except DomainError:
+                bound_project_id = None
             if as_json:
-                print(json.dumps(projects))
+                annotated = [
+                    {**project, "is_current": str(project["id"]) == bound_project_id}
+                    for project in projects
+                ]
+                print(json.dumps(annotated))
                 return 0
             if not projects:
                 print("Nenhum projeto encontrado.")
                 return 0
             for project in projects:
+                marker = " [vinculado]" if str(project["id"]) == bound_project_id else ""
                 print(
                     f"{project['slug']} ({project['id']}) "
                     f"workspace={project['workspace_slug']} "
                     f"role={project['role']} "
                     f"gen={project['generation']} "
                     f"head={project['head_rev']} "
-                    f"state={project['state']}"
+                    f"state={project['state']}{marker}"
                 )
             return 0
 
@@ -1975,6 +2095,8 @@ def main(
             return _cmd_login(args, resolved_factory)
         if args.command == "connect":
             return _cmd_connect(args, resolved_factory)
+        if args.command == "switch":
+            return _cmd_switch(args, resolved_factory)
         if args.command in {"projects", "project"}:
             return _cmd_projects(args, resolved_factory)
         if args.command == "status":

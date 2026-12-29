@@ -20,8 +20,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
 | F06 | Servidor MCP local (`stdio`) e subcomandos unificados | P1 | F05 (integra F08/F09) | Contratos MCP, T07, T08, T17 (MCP) | Concluído | `feat/mcp-server` ([PR #10](https://github.com/Gabrielnasan/MCPMemory/pull/10)) |
 | F07 | Skills nativas, Hooks e instalador (Claude Code e Codex) | P1 | F06 | T07, T16, testes de integração por agente, invariante `off` | Em revisão | `feat/agent-integrations` ([PR #12](https://github.com/Gabrielnasan/MCPMemory/pull/12)) |
 | F08 | Busca textual padrão (PostgreSQL + SQLite FTS5) | P1 | F04 | T14, T15 | Em revisão | `feat/text-search` ([PR #13](https://github.com/Gabrielnasan/MCPMemory/pull/13)) |
-| F09 | Grafo explícito de conhecimento e análise de impacto | P1 | F04 | T17, T18, T19 | Em revisão | `feat/knowledge-graph` |
-| F10 | Alternância segura entre projetos (`switch`, `connect`) | P1 | F05 | T12 (troca) | Pendente | `feat/project-switching` |
+| F09 | Grafo explícito de conhecimento e análise de impacto | P1 | F04 | T17, T18, T19 | Concluído | `feat/knowledge-graph` ([PR #14](https://github.com/Gabrielnasan/MCPMemory/pull/14)) |
+| F10 | Alternância segura entre projetos (`switch`, `connect`) | P1 | F05 | T12 (troca) | Em revisão | `feat/project-switching` |
 | F11 | Ciclo de vida, revogação, exportação e notificações SSE | P1 | F09, F10 | T11, T12, T13 | Pendente | `feat/project-lifecycle-sse` |
 | F12 | Recuperação por fotografia consistente e restore testado | P2 | F09, F11 | T05 (variações), restore isolado de backup | Pendente | `feat/snapshot-and-restore` |
 | F13 | Busca híbrida opcional (embeddings locais + *idle unload* + RRF) | P2 | F08 | T14 (vetor ausente), liberação de memória, benchmark | Pendente | `feat/hybrid-search` |
@@ -173,8 +173,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Ciclos, duplicatas ativas, terceiro salto e ligações cruzadas entre projetos são bloqueados ou encerrados corretamente.
   - Alteração ou exclusão de ponta invalida/expurga vínculos incidentes no servidor e no espelho local.
 - **Testes necessários:** **T17**, **T18** e **T19** com busca vetorial e LLMs desativadas, em PostgreSQL e SQLite.
-- **Status de implementação:** Em revisão.
-- **Branch / PR:** `feat/knowledge-graph`.
+- **Status de implementação:** Concluído (merged via Squash and Merge em `e3ad955`).
+- **Branch / PR:** `feat/knowledge-graph` / [PR #14](https://github.com/Gabrielnasan/MCPMemory/pull/14).
 
 ### F10 — Alternância segura entre projetos (`connect` e `switch`)
 
@@ -186,8 +186,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Dois terminais operando em projetos distintos não interferem entre si.
   - Arquivo do repositório pode sugerir um UUID, mas nunca trocar servidor nem enviar dados autonomamente.
 - **Testes necessários:** Parte de troca de projeto de **T12** e testes com dois terminais simultâneos.
-- **Status de implementação:** Pendente.
-- **Branch / PR:** `feat/project-switching` (ainda não criada).
+- **Status de implementação:** Em revisão.
+- **Branch / PR:** `feat/project-switching`.
 
 ### F11 — Ciclo de vida, revogação, exportação JSONL e notificações SSE
 
