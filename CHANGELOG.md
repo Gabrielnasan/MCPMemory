@@ -8,7 +8,11 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ### Adicionado
 
-- **F10 (`feat/project-switching`):**
+- **F11 (`feat/project-lifecycle-sse`):**
+  - Migração Alembic `0007_lifecycle_inbox_and_sse` com `project_lifecycle_log`, `inbox_notifications`, `app_is_project_owner_membership` (permitindo *soft-delete* pelo `owner` sob RLS `mem_app` sem expor projetos já excluídos) e políticas `DELETE` de `owner`.
+  - Administração de ciclo de vida (`archive`, `restore`, `clear`, `delete`, `remove-member`), exportação/importação JSONL com remapeamento de relações e relatório de órfãs, worker idempotente de `jobs` (`FOR UPDATE SKIP LOCKED`), caixa de entrada persistente e stream SSE leve (`/stream`) com fallback para polling (`mem watch`).
+  - Invalidação automática do espelho local (`invalidate_revoked_mirror`) em revogação ou troca de geração preservando notas privadas (**T11**, **T12**, **T13**).
+- **F10 (`feat/project-switching`, PR #15):**
   - Alternância segura por diretório (`src/mcpmemory/client/project_switch.py`, `mem switch`) exigindo sessão nova/limpa, preservando filas e cursores do projeto anterior isolados no SQLite e mantendo dois terminais simultâneos independentes (**T12**).
   - Leitura segura de sugestão de UUID no repositório (`.mcpmemory.json` / `.mcpmemory-project`) via `mem connect --accept-suggestion`, ignorando e alertando sobre campos não confiáveis (`server_url`, `token`, `auto_share`) e destaque do projeto vinculado em `mem projects list`.
 - **F09 (`feat/knowledge-graph`, PR #14 / `e3ad955`):**

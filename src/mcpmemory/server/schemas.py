@@ -313,3 +313,44 @@ class ImpactResponse(BaseModel):
     truncated: bool
     impacted: list[ImpactedNodeResponse]
     message: str
+
+
+class LifecycleConfirmRequest(BaseModel):
+    """Explicit double confirmation required for archive, clear and delete operations."""
+
+    confirm_name: str = Field(min_length=1, max_length=120)
+    confirm_project_id: UUID
+
+
+class LifecycleActionResponse(BaseModel):
+    """Outcome of a project lifecycle administrative operation."""
+
+    project_id: UUID
+    slug: str
+    action: str
+    state: str
+    generation: int
+    head_rev: int
+    discarded_jobs: int
+    purged_versions: int
+
+
+class JsonlImportRequest(BaseModel):
+    """Raw JSONL payload uploaded to import memories and remapped relations."""
+
+    jsonl: str = Field(min_length=1)
+
+
+class JsonlImportResponse(BaseModel):
+    """Report of imported items and any unmapped orphan relations."""
+
+    imported_memories: int
+    imported_relations: int
+    orphan_relations: list[dict[str, object]]
+    id_map: dict[str, str]
+
+
+class InboxAckRequest(BaseModel):
+    """Identifiers of inbox notifications to mark as delivered."""
+
+    notification_ids: list[UUID] = Field(default_factory=list, max_length=200)

@@ -45,7 +45,12 @@ Authorization: Bearer mem_pat_<segredo>
 | `GET` | `/v1/projects/{project_id}/search` | Bearer | Busca textual padrão (`tsvector` ponderado `'simple'` + prioridade para UUID, tarefa e símbolo exato) com filtros `component`, `task`, `author`, `type`, `since`, `until` e `limit`, sem IA ou vetores. | `200`, `400`, `401`, `404` |
 | `GET` | `/v1/projects/{project_id}/memories/{memory_id}/relations` | Bearer | Lista vínculos explícitos confirmados (`in`, `out`, `both`, filtro opcional `type`) validando as duas pontas ativas na mesma geração sob RLS. | `200`, `400`, `401`, `404` |
 | `GET` | `/v1/projects/{project_id}/memories/{memory_id}/impact` | Bearer | Análise de impacto inversa (`DEPENDE_DE`/`TESTA`), limite de 2 saltos e 30 vizinhos por nó, proteção contra ciclos, parada em nós de teste e deduplicação por ID mantendo caminhos distintos. | `200`, `401`, `404` |
+| `DELETE` | `/v1/projects/{project_id}/members/{username}` | Bearer | Revoga imediatamente o acesso de um membro (`owner`, protege último `owner`) e remove notificações não lidas. | `200`, `403`, `404`, `409` |
+| `POST` | `/v1/projects/{project_id}/archive` · `/restore` · `/clear` · `/delete` | Bearer | Administração de ciclo de vida (`owner`, confirmação dupla por nome e ID). `clear` eleva geração e zera revisão; `delete` expurga conteúdo preservando UUID reservado. | `200`, `400`, `403`, `404` |
+| `GET` · `POST` | `/v1/projects/{project_id}/export` · `/import` | Bearer | Exportação/importação JSONL com remapeamento das duas pontas de relações e relatório de vínculos órfãos. | `200`, `400`, `404` |
+| `GET` · `POST` | `/v1/inbox` · `/v1/inbox/ack` | Bearer | Caixa de entrada persistente com avisos leves (`project_id`, `generation`, `rev`). | `200`, `401` |
+| `GET` | `/v1/projects/{project_id}/stream` | Bearer | Stream SSE leve (`event: revision` / `event: revoked`) com revalidação de acesso e geração a cada tick. | `200`, `401`, `404` |
 
 ## Contratos planejados
 
-- **F10–F12:** alternância de projeto, administração de projetos, exportação JSONL, SSE e fotografias consistentes.
+- **F12:** fotografias consistentes (`GET /v1/projects/{project_id}/snapshot`).

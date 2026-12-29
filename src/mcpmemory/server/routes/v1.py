@@ -1,19 +1,27 @@
 """Version 1 HTTP endpoints for authenticated identity and project management."""
 
-from typing import Annotated
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy import Engine
 
+from mcpmemory.domain.errors import DomainError
 from mcpmemory.domain.models import AuthenticatedPrincipal, Project, ProjectMember
 from mcpmemory.domain.operations import MemoryPayload, SubmitOperationCommand
 from mcpmemory.graph.models import RelationPayload
 from mcpmemory.retrieval.text_search import SearchFilters
+from mcpmemory.server import worker as worker_mod
 from mcpmemory.server.auth import get_current_principal
 from mcpmemory.server.db import user_transaction
 from mcpmemory.server.repositories import graph as graph_repo
+from mcpmemory.server.repositories import lifecycle as lifecycle_repo
 from mcpmemory.server.repositories import operations as operations_repo
+from mcpmemory.server.repositories import portability as portability_repo
 from mcpmemory.server.repositories import projects as projects_repo
 from mcpmemory.server.repositories import search as search_repo
 from mcpmemory.server.schemas import (
@@ -24,6 +32,11 @@ from mcpmemory.server.schemas import (
     ImpactPathResponse,
     ImpactResponse,
     ImpactStepResponse,
+    InboxAckRequest,
+    JsonlImportRequest,
+    JsonlImportResponse,
+    LifecycleActionResponse,
+    LifecycleConfirmRequest,
     MemoryDetailResponse,
     MemoryEventResponse,
     MeResponse,
@@ -168,6 +181,248 @@ def upsert_project_member(
             role=payload.role,
         )
     return _to_member_response(member)
+
+
+@router.delete("/projects/{project_id}/members/{username}", status_code=status.HTTP_200_OK)
+def remove_project_member(
+    project_id: UUID,
+    username: str,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> dict[str, str]:
+    with user_transaction(engine, principal.user_id) as connection:
+        removed_user_id = lifecycle_repo.remove_project_member(
+            connection,
+            principal.user_id,
+            project_id=project_id,
+            username=username,
+        )
+    return {
+        "project_id": str(project_id),
+        "removed_user_id": str(removed_user_id),
+        "username": username,
+    }
+
+
+def _to_lifecycle_response(res: lifecycle_repo.LifecycleActionResult) -> LifecycleActionResponse:
+    return LifecycleActionResponse(
+        project_id=res.project_id,
+        slug=res.slug,
+        action=res.action,
+        state=res.state,
+        generation=res.generation,
+        head_rev=res.head_rev,
+        discarded_jobs=res.discarded_jobs,
+        purged_versions=res.purged_versions,
+    )
+
+
+@router.post("/projects/{project_id}/archive", response_model=LifecycleActionResponse)
+def archive_project(
+    project_id: UUID,
+    payload: LifecycleConfirmRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> LifecycleActionResponse:
+    with user_transaction(engine, principal.user_id) as connection:
+        res = lifecycle_repo.archive_project(
+            connection,
+            principal.user_id,
+            project_id=project_id,
+            confirm_name=payload.confirm_name,
+            confirm_project_id=payload.confirm_project_id,
+        )
+    return _to_lifecycle_response(res)
+
+
+@router.post("/projects/{project_id}/restore", response_model=LifecycleActionResponse)
+def restore_project(
+    project_id: UUID,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> LifecycleActionResponse:
+    with user_transaction(engine, principal.user_id) as connection:
+        res = lifecycle_repo.restore_project(
+            connection,
+            principal.user_id,
+            project_id=project_id,
+        )
+    return _to_lifecycle_response(res)
+
+
+@router.post("/projects/{project_id}/clear", response_model=LifecycleActionResponse)
+def clear_project(
+    project_id: UUID,
+    payload: LifecycleConfirmRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> LifecycleActionResponse:
+    with user_transaction(engine, principal.user_id) as connection:
+        res = lifecycle_repo.clear_project(
+            connection,
+            principal.user_id,
+            project_id=project_id,
+            confirm_name=payload.confirm_name,
+            confirm_project_id=payload.confirm_project_id,
+        )
+    return _to_lifecycle_response(res)
+
+
+@router.post("/projects/{project_id}/delete", response_model=LifecycleActionResponse)
+def delete_project(
+    project_id: UUID,
+    payload: LifecycleConfirmRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> LifecycleActionResponse:
+    with user_transaction(engine, principal.user_id) as connection:
+        res = lifecycle_repo.delete_project(
+            connection,
+            principal.user_id,
+            project_id=project_id,
+            confirm_name=payload.confirm_name,
+            confirm_project_id=payload.confirm_project_id,
+        )
+    return _to_lifecycle_response(res)
+
+
+@router.get("/projects/{project_id}/export")
+def export_project(
+    project_id: UUID,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> PlainTextResponse:
+    with user_transaction(engine, principal.user_id) as connection:
+        records = portability_repo.export_project_jsonl(
+            connection,
+            user_id=principal.user_id,
+            project_id=project_id,
+        )
+    return PlainTextResponse(
+        content=portability_repo.format_jsonl(records),
+        media_type="application/x-ndjson",
+    )
+
+
+@router.post("/projects/{project_id}/import", response_model=JsonlImportResponse)
+def import_project(
+    project_id: UUID,
+    payload: JsonlImportRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> JsonlImportResponse:
+    records = portability_repo.parse_jsonl(payload.jsonl)
+    with user_transaction(engine, principal.user_id) as connection:
+        report = portability_repo.import_project_jsonl(
+            connection,
+            actor_user_id=principal.user_id,
+            actor_username=principal.username,
+            project_id=project_id,
+            records=records,
+        )
+    return JsonlImportResponse(
+        imported_memories=report.imported_memories,
+        imported_relations=report.imported_relations,
+        orphan_relations=list(report.orphan_relations),
+        id_map=report.id_map,
+    )
+
+
+@router.get("/inbox")
+def get_inbox(
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+    project_id: Annotated[UUID | None, Query()] = None,
+    unread_only: Annotated[bool, Query()] = True,
+) -> dict[str, Any]:
+    with user_transaction(engine, principal.user_id) as connection:
+        items = worker_mod.list_user_inbox(
+            connection,
+            user_id=principal.user_id,
+            project_id=project_id,
+            unread_only=unread_only,
+        )
+    return {"notifications": items}
+
+
+@router.post("/inbox/ack")
+def ack_inbox(
+    payload: InboxAckRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> dict[str, int]:
+    with user_transaction(engine, principal.user_id) as connection:
+        updated = worker_mod.ack_user_inbox(
+            connection,
+            user_id=principal.user_id,
+            notification_ids=payload.notification_ids,
+        )
+    return {"acknowledged": updated}
+
+
+@router.get("/projects/{project_id}/stream")
+async def stream_project_revisions(
+    project_id: UUID,
+    request: Request,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+    generation: Annotated[int, Query(ge=1)],
+    after: Annotated[int, Query(ge=0)] = 0,
+    max_events: Annotated[int, Query(ge=1, le=100)] = 10,
+    poll_interval_ms: Annotated[int, Query(ge=50, le=5000)] = 250,
+    max_seconds: Annotated[float, Query(ge=0.1, le=60.0)] = 15.0,
+) -> StreamingResponse:
+    # Validate initial membership before opening the SSE stream.
+    with user_transaction(engine, principal.user_id) as connection:
+        initial = operations_repo.get_project_status(
+            connection, user_id=principal.user_id, project_id=project_id
+        )
+
+    async def _event_generator() -> AsyncIterator[str]:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max_seconds
+        last_sent = after
+        emitted = 0
+
+        if initial.generation != generation:
+            data = json.dumps({"project_id": str(project_id), "reason": "generation_mismatch"})
+            yield f"event: revoked\ndata: {data}\n\n"
+            return
+
+        while emitted < max_events and loop.time() < deadline:
+            if await request.is_disconnected():
+                return
+            try:
+                with user_transaction(engine, principal.user_id) as connection:
+                    cur = operations_repo.get_project_status(
+                        connection, user_id=principal.user_id, project_id=project_id
+                    )
+            except DomainError as exc:
+                data = json.dumps({"project_id": str(project_id), "reason": exc.code})
+                yield f"event: revoked\ndata: {data}\n\n"
+                return
+
+            if cur.generation != generation:
+                data = json.dumps({"project_id": str(project_id), "reason": "generation_mismatch"})
+                yield f"event: revoked\ndata: {data}\n\n"
+                return
+
+            if cur.head_rev > last_sent:
+                last_sent = cur.head_rev
+                payload_json = json.dumps(
+                    {
+                        "project_id": str(project_id),
+                        "generation": cur.generation,
+                        "rev": cur.head_rev,
+                    }
+                )
+                yield f"event: revision\ndata: {payload_json}\n\n"
+                emitted += 1
+                if emitted >= max_events:
+                    return
+            await asyncio.sleep(poll_interval_ms / 1000.0)
+
+    return StreamingResponse(_event_generator(), media_type="text/event-stream")
 
 
 @router.get("/projects/{project_id}/status", response_model=ProjectStatusResponse)

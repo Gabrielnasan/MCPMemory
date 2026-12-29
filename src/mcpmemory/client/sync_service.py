@@ -26,7 +26,12 @@ from mcpmemory.client.store import (
     normalize_workspace_dir,
     resolve_session_id,
 )
-from mcpmemory.domain.errors import ConflictError, NotFoundError, ValidationDomainError
+from mcpmemory.domain.errors import (
+    ConflictError,
+    DomainError,
+    NotFoundError,
+    ValidationDomainError,
+)
 from mcpmemory.domain.models import Role, validate_slug
 from mcpmemory.domain.operations import MemoryPayload, MemoryState, OperationKind
 from mcpmemory.graph.models import RelationPayload
@@ -959,11 +964,17 @@ def pull_cycle(
         raise ValidationDomainError("invalid_limit", "page_limit deve estar entre 1 e 500.")
     binding = _require_remote_binding(store, directory)
     cursor = store.get_or_init_cursor(binding)
-    status = api_client.get_project_status(binding.project_id)
+    try:
+        status = api_client.get_project_status(binding.project_id)
+    except DomainError as exc:
+        if exc.code in {"project_not_found", "forbidden"}:
+            store.invalidate_revoked_mirror(binding)
+        raise
     if UUID(str(status["project_id"])) != binding.project_id:
         raise ConflictError("project_mismatch", "Resposta de status de projeto divergente.")
     server_gen = int(status["generation"])
     if server_gen != cursor.generation:
+        store.invalidate_revoked_mirror(binding)
         raise ConflictError(
             "generation_mismatch",
             f"A geração do projeto mudou no servidor ({cursor.generation} -> {server_gen}).",
@@ -977,13 +988,18 @@ def pull_cycle(
     applied_events: list[SharedEventRecord] = []
 
     while working_applied < cycle_until:
-        page = api_client.list_project_events(
-            binding.project_id,
-            generation=binding.generation,
-            after=working_applied,
-            until=cycle_until,
-            limit=page_limit,
-        )
+        try:
+            page = api_client.list_project_events(
+                binding.project_id,
+                generation=binding.generation,
+                after=working_applied,
+                until=cycle_until,
+                limit=page_limit,
+            )
+        except DomainError as exc:
+            if exc.code in {"project_not_found", "forbidden", "generation_mismatch"}:
+                store.invalidate_revoked_mirror(binding)
+            raise
         pages_fetched += 1
         if UUID(str(page["project_id"])) != binding.project_id:
             raise ConflictError("project_mismatch", "Página de eventos de projeto divergente.")

@@ -282,3 +282,182 @@ class MemoryApiClient:
         if not isinstance(data, dict):
             raise DomainError("invalid_response", "Resposta inesperada de /impact.")
         return data
+
+    def remove_project_member(self, project_id: UUID, username: str) -> dict[str, Any]:
+        """Revoke a member's access from a project."""
+        data = self._request_json("DELETE", f"/v1/projects/{project_id}/members/{username}")
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada ao remover membro.")
+        return data
+
+    def archive_project(
+        self, project_id: UUID, *, confirm_name: str, confirm_project_id: UUID
+    ) -> dict[str, Any]:
+        """Archive a project with explicit name and ID confirmation."""
+        data = self._request_json(
+            "POST",
+            f"/v1/projects/{project_id}/archive",
+            json_body={
+                "confirm_name": confirm_name,
+                "confirm_project_id": str(confirm_project_id),
+            },
+        )
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada ao arquivar projeto.")
+        return data
+
+    def restore_project(self, project_id: UUID) -> dict[str, Any]:
+        """Restore an archived project back to active state."""
+        data = self._request_json("POST", f"/v1/projects/{project_id}/restore")
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada ao restaurar projeto.")
+        return data
+
+    def clear_project(
+        self, project_id: UUID, *, confirm_name: str, confirm_project_id: UUID
+    ) -> dict[str, Any]:
+        """Clear a project's history, bumping generation and resetting revision to 0."""
+        data = self._request_json(
+            "POST",
+            f"/v1/projects/{project_id}/clear",
+            json_body={
+                "confirm_name": confirm_name,
+                "confirm_project_id": str(confirm_project_id),
+            },
+        )
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada ao limpar projeto.")
+        return data
+
+    def delete_project(
+        self, project_id: UUID, *, confirm_name: str, confirm_project_id: UUID
+    ) -> dict[str, Any]:
+        """Permanently soft-delete a project (UUID stays reserved)."""
+        data = self._request_json(
+            "POST",
+            f"/v1/projects/{project_id}/delete",
+            json_body={
+                "confirm_name": confirm_name,
+                "confirm_project_id": str(confirm_project_id),
+            },
+        )
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada ao excluir projeto.")
+        return data
+
+    def export_project_jsonl(self, project_id: UUID) -> str:
+        """Download JSONL export text containing active memories and relations."""
+        try:
+            response = self._client.request("GET", f"/v1/projects/{project_id}/export")
+        except httpx.HTTPError as exc:
+            raise DomainError(
+                "network_error",
+                f"Falha ao conectar ao servidor ({type(exc).__name__}).",
+            ) from exc
+        self._raise_for_error(response)
+        return response.text
+
+    def import_project_jsonl(self, project_id: UUID, jsonl_text: str) -> dict[str, Any]:
+        """Import a JSONL export into a target project with relation remapping."""
+        data = self._request_json(
+            "POST",
+            f"/v1/projects/{project_id}/import",
+            json_body={"jsonl": jsonl_text},
+        )
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada ao importar JSONL.")
+        return data
+
+    def list_inbox(
+        self, *, project_id: UUID | None = None, unread_only: bool = True
+    ) -> list[dict[str, Any]]:
+        """List lightweight persistent revision notifications for the caller."""
+        params: dict[str, str] = {"unread_only": "true" if unread_only else "false"}
+        if project_id is not None:
+            params["project_id"] = str(project_id)
+        data = self._request_json("GET", "/v1/inbox", params=params)
+        if not isinstance(data, dict) or not isinstance(data.get("notifications"), list):
+            raise DomainError("invalid_response", "Resposta inesperada de /inbox.")
+        return list(data["notifications"])
+
+    def ack_inbox(self, notification_ids: list[UUID]) -> int:
+        """Mark inbox notifications as delivered."""
+        data = self._request_json(
+            "POST",
+            "/v1/inbox/ack",
+            json_body={"notification_ids": [str(nid) for nid in notification_ids]},
+        )
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada de /inbox/ack.")
+        return int(data.get("acknowledged", 0))
+
+    def poll_or_stream_updates(
+        self,
+        project_id: UUID,
+        *,
+        generation: int,
+        after: int = 0,
+        max_events: int = 1,
+        max_seconds: float = 5.0,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        """Try SSE stream first; fall back cleanly to lightweight /status polling on error."""
+        import json
+
+        events: list[dict[str, Any]] = []
+        try:
+            with self._client.stream(
+                "GET",
+                f"/v1/projects/{project_id}/stream",
+                params={
+                    "generation": str(generation),
+                    "after": str(after),
+                    "max_events": str(max_events),
+                    "max_seconds": str(max_seconds),
+                },
+            ) as response:
+                if not response.is_success:
+                    self._raise_for_error(response)
+                current_event = "message"
+                for line in response.iter_lines():
+                    if line.startswith("event:"):
+                        current_event = line.split(":", 1)[1].strip()
+                    elif line.startswith("data:"):
+                        raw = line.split(":", 1)[1].strip()
+                        parsed = json.loads(raw)
+                        events.append({"event": current_event, "data": parsed})
+                        if current_event == "revoked" or len(events) >= max_events:
+                            break
+                return "sse", events
+        except DomainError as exc:
+            if exc.code != "network_error":
+                raise
+        except httpx.HTTPError:
+            pass
+
+        status = self.get_project_status(project_id)
+        if int(status["generation"]) != generation:
+            return (
+                "polling_fallback",
+                [
+                    {
+                        "event": "revoked",
+                        "data": {"project_id": str(project_id), "reason": "generation_mismatch"},
+                    }
+                ],
+            )
+        head = int(status["head_rev"])
+        if head > after:
+            return (
+                "polling_fallback",
+                [
+                    {
+                        "event": "revision",
+                        "data": {
+                            "project_id": str(project_id),
+                            "generation": generation,
+                            "rev": head,
+                        },
+                    }
+                ],
+            )
+        return "polling_fallback", []
