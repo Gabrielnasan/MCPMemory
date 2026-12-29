@@ -24,6 +24,7 @@ from mcpmemory.server.repositories import operations as operations_repo
 from mcpmemory.server.repositories import portability as portability_repo
 from mcpmemory.server.repositories import projects as projects_repo
 from mcpmemory.server.repositories import search as search_repo
+from mcpmemory.server.repositories import snapshot as snapshot_repo
 from mcpmemory.server.schemas import (
     CreateProjectRequest,
     EventPageResponse,
@@ -43,12 +44,15 @@ from mcpmemory.server.schemas import (
     OperationReceiptResponse,
     ProjectMemberResponse,
     ProjectResponse,
+    ProjectSnapshotResponse,
     ProjectStatusResponse,
     RelationPayloadSchema,
     RelationResponse,
     RelationsListResponse,
     SearchHitResponse,
     SearchResponse,
+    SnapshotMemoryItem,
+    SnapshotRelationItem,
     SubmitOperationRequest,
     UpsertProjectMemberRequest,
     WorkspaceResponse,
@@ -742,6 +746,29 @@ def search_memories(
             )
             for h in result.hits
         ],
+    )
+
+
+@router.get("/projects/{project_id}/snapshot", response_model=ProjectSnapshotResponse)
+def get_project_snapshot(
+    project_id: UUID,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> ProjectSnapshotResponse:
+    with user_transaction(engine, principal.user_id) as connection:
+        snap = snapshot_repo.export_consistent_snapshot(
+            connection,
+            user_id=principal.user_id,
+            project_id=project_id,
+        )
+    return ProjectSnapshotResponse(
+        project_id=snap.project_id,
+        generation=snap.generation,
+        snapshot_rev=snap.snapshot_rev,
+        project_state=snap.project_state,
+        memories=[SnapshotMemoryItem.model_validate(item) for item in snap.memories],
+        relations=[SnapshotRelationItem.model_validate(item) for item in snap.relations],
+        snapshot_digest=snap.snapshot_digest,
     )
 
 

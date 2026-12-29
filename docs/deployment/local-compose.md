@@ -90,6 +90,29 @@ docker compose --profile backup run --rm backup
 
 O script [docker/backup/backup.sh](../../docker/backup/backup.sh) grava `/backups/mem_<UTC>.dump`, valida a leitura com `pg_restore --list`, gera o arquivo `.sha256` com permissão `600` e remove backups mais antigos que `MEM_BACKUP_RETENTION_DAYS` (padrão `14`). Em VPS Linux, agende o comando via `cron` ou *systemd timer* e copie os dumps para armazenamento externo seguro.
 
+## Restauração isolada e reaplicação de exclusões (F12)
+
+Antes de servir tráfego após restaurar um backup antigo, exporte o ledger de limpezas, exclusões de projeto e memórias removidas da base ativa (ou do último registro preservado fora dos dumps):
+
+```bash
+mem-server-admin export-tombstones --output /backups/lifecycle-ledger.json
+```
+
+Execute a restauração em um banco **isolado** usando [docker/backup/restore.sh](../../docker/backup/restore.sh):
+
+```bash
+MEM_CONFIRM_ISOLATED_RESTORE=1 \
+MEM_LIFECYCLE_LEDGER=/backups/lifecycle-ledger.json \
+PGHOST=db PGUSER=mem_owner PGDATABASE=mem_restored \
+sh docker/backup/restore.sh /backups/mem_20261229T120000Z.dump
+```
+
+O procedimento:
+1. Verifica o checksum com `sha256sum -c` e a integridade estrutural com `pg_restore --list`.
+2. Restaura o dump no banco alvo isolado (exigindo `MEM_CONFIRM_ISOLATED_RESTORE=1`).
+3. Reaplica de forma idempotente todas as exclusões de projeto, limpezas de geração e tombstones individuais via `mem-server-admin reapply-lifecycle`.
+4. Valida ausência de conteúdo, evidências ou jobs residuais via `mem-server-admin verify-purged` (encerra com código `1` se encontrar qualquer violação).
+
 ## Encerramento
 
 ```bash

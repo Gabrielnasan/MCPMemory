@@ -45,6 +45,7 @@ from mcpmemory.client.store import (
 from mcpmemory.client.sync_service import (
     DeletePreview,
     SharePreview,
+    bootstrap_from_snapshot,
     build_review_summary,
     compute_draft_diff,
     compute_version_diff,
@@ -474,6 +475,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pull_parser.add_argument("--limit", type=int, default=100)
     pull_parser.add_argument("--single-cycle", action="store_true")
+    pull_parser.add_argument(
+        "--from-snapshot",
+        action="store_true",
+        help="Reconstrói o espelho compartilhado a partir de uma fotografia consistente.",
+    )
     pull_parser.add_argument("--dir", dest="workspace_dir", default=None)
     pull_parser.add_argument("--json", action="store_true", dest="as_json")
 
@@ -483,6 +489,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sync_parser.add_argument("--limit", type=int, default=100)
     sync_parser.add_argument("--confirm", type=int, default=None)
+    sync_parser.add_argument(
+        "--from-snapshot",
+        action="store_true",
+        help="Reconstrói o espelho compartilhado a partir de uma fotografia consistente.",
+    )
     sync_parser.add_argument("--dir", dest="workspace_dir", default=None)
     sync_parser.add_argument("--session-id", default=None)
     sync_parser.add_argument("--json", action="store_true", dest="as_json")
@@ -1562,9 +1573,13 @@ def _cmd_pull(args: argparse.Namespace, client_factory: ClientFactory) -> int:
         client_factory(creds.server_url, creds.token, creds.ca_cert) as client,
     ):
         result = (
-            pull_cycle(store, client, directory=directory, page_limit=args.limit)
-            if args.single_cycle
-            else pull_until_caught_up(store, client, directory=directory, page_limit=args.limit)
+            bootstrap_from_snapshot(store, client, directory=directory, page_limit=args.limit)
+            if args.from_snapshot
+            else (
+                pull_cycle(store, client, directory=directory, page_limit=args.limit)
+                if args.single_cycle
+                else pull_until_caught_up(store, client, directory=directory, page_limit=args.limit)
+            )
         )
     if args.as_json:
         print(
@@ -1597,11 +1612,15 @@ def _cmd_sync(args: argparse.Namespace, client_factory: ClientFactory) -> int:
         LocalMemoryStore() as store,
         client_factory(creds.server_url, creds.token, creds.ca_cert) as client,
     ):
-        pull_result = pull_until_caught_up(
-            store,
-            client,
-            directory=directory,
-            page_limit=args.limit,
+        pull_result = (
+            bootstrap_from_snapshot(store, client, directory=directory, page_limit=args.limit)
+            if args.from_snapshot
+            else pull_until_caught_up(
+                store,
+                client,
+                directory=directory,
+                page_limit=args.limit,
+            )
         )
         summary = build_review_summary(store, directory=directory, session_id=args.session_id)
         confirmation = None

@@ -2442,6 +2442,229 @@ class LocalMemoryStore:
                 (now, *scope),
             )
 
+    def install_consistent_snapshot(
+        self,
+        binding: DirectoryBinding,
+        snapshot: dict[str, Any],
+    ) -> int:
+        """Atomically replace only the shared mirror from a verified server snapshot.
+
+        Validates project identity, revision, generation and SHA-256 digest before mutating
+        anything. Never touches `private_notes`, `private_notes_fts` or `outbox_operations`.
+        Clears `session_reviews` and `session_state` so every session requires fresh review.
+        """
+        from mcpmemory.domain.snapshot import compute_snapshot_digest
+
+        raw_project_id = snapshot.get("project_id")
+        if str(raw_project_id) != str(binding.project_id):
+            raise ValidationDomainError(
+                "invalid_snapshot",
+                "Fotografia pertence a outro projeto.",
+            )
+        generation = snapshot.get("generation")
+        snapshot_rev = snapshot.get("snapshot_rev")
+        memories = snapshot.get("memories")
+        relations = snapshot.get("relations")
+        provided_digest = snapshot.get("snapshot_digest")
+        if (
+            not isinstance(generation, int)
+            or isinstance(generation, bool)
+            or generation < 1
+            or not isinstance(snapshot_rev, int)
+            or isinstance(snapshot_rev, bool)
+            or snapshot_rev < 0
+            or not isinstance(memories, list)
+            or not isinstance(relations, list)
+            or not isinstance(provided_digest, str)
+        ):
+            raise ValidationDomainError(
+                "invalid_snapshot",
+                "Estrutura de fotografia consistente inválida.",
+            )
+
+        expected_digest = compute_snapshot_digest(
+            project_id=binding.project_id,
+            generation=generation,
+            snapshot_rev=snapshot_rev,
+            memories=memories,
+            relations=relations,
+        )
+        if expected_digest != provided_digest:
+            raise ValidationDomainError(
+                "invalid_snapshot",
+                "Digest SHA-256 da fotografia não confere; espelho local preservado.",
+            )
+
+        now = _utc_now_iso()
+        scope = (
+            binding.server_key,
+            binding.account_username,
+            str(binding.project_id),
+        )
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                DELETE FROM shared_memories
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                scope,
+            )
+            conn.execute(
+                """
+                DELETE FROM shared_memories_fts
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                scope,
+            )
+            conn.execute(
+                """
+                DELETE FROM shared_relations
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                scope,
+            )
+            conn.execute(
+                """
+                DELETE FROM shared_events
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                scope,
+            )
+            conn.execute(
+                """
+                DELETE FROM session_reviews
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                scope,
+            )
+            conn.execute(
+                """
+                DELETE FROM session_state
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                scope,
+            )
+
+            for item in memories:
+                state = str(item["state"])
+                components = list(item.get("components") or [])
+                source_refs = list(item.get("source_refs") or [])
+                conn.execute(
+                    """
+                    INSERT INTO shared_memories (
+                        server_key, account_username, project_id, generation, memory_id,
+                        current_version, event_rev, author_id, author_username, memory_type,
+                        title, body, components_json, task, branch, commit_sha,
+                        exclusive_key, source_refs_json, state, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        binding.server_key,
+                        binding.account_username,
+                        str(binding.project_id),
+                        generation,
+                        str(item["memory_id"]),
+                        int(item["current_version"]),
+                        int(item["event_rev"]),
+                        str(item["author_id"]),
+                        str(item["author_username"]),
+                        str(item["memory_type"]),
+                        item.get("title"),
+                        item.get("body"),
+                        json.dumps(components, ensure_ascii=False),
+                        item.get("task"),
+                        item.get("branch"),
+                        item.get("commit_sha"),
+                        item.get("exclusive_key"),
+                        json.dumps(source_refs, ensure_ascii=False),
+                        state,
+                        str(item.get("updated_at") or now),
+                    ),
+                )
+                if state == "active":
+                    conn.execute(
+                        """
+                        INSERT INTO shared_memories_fts (
+                            server_key, account_username, project_id, generation,
+                            memory_id, title, components_text, task, body
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            binding.server_key,
+                            binding.account_username,
+                            str(binding.project_id),
+                            generation,
+                            str(item["memory_id"]),
+                            str(item.get("title") or ""),
+                            " ".join(str(c) for c in components),
+                            str(item.get("task") or ""),
+                            str(item.get("body") or ""),
+                        ),
+                    )
+
+            for rel in relations:
+                conn.execute(
+                    """
+                    INSERT INTO shared_relations (
+                        server_key, account_username, project_id, generation, relation_id,
+                        current_version, source_id, source_version, relation_type,
+                        target_id, target_version, evidence, author_username, event_rev,
+                        state, purged_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        binding.server_key,
+                        binding.account_username,
+                        str(binding.project_id),
+                        generation,
+                        str(rel["relation_id"]),
+                        int(rel["current_version"]),
+                        str(rel["source_id"]),
+                        int(rel["source_version"]),
+                        str(rel["relation_type"]),
+                        str(rel["target_id"]),
+                        int(rel["target_version"]),
+                        rel.get("evidence"),
+                        str(rel["author_username"]),
+                        int(rel["event_rev"]),
+                        str(rel["state"]),
+                        rel.get("purged_at"),
+                        str(rel.get("updated_at") or now),
+                    ),
+                )
+
+            conn.execute(
+                """
+                INSERT INTO sync_cursors (
+                    server_key, account_username, project_id, generation,
+                    applied_rev, last_known_head, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(server_key, account_username, project_id) DO UPDATE SET
+                    generation = excluded.generation,
+                    applied_rev = excluded.applied_rev,
+                    last_known_head = excluded.last_known_head,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    binding.server_key,
+                    binding.account_username,
+                    str(binding.project_id),
+                    generation,
+                    snapshot_rev,
+                    snapshot_rev,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE directory_bindings
+                SET generation = ?, updated_at = ?
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                (generation, now, *scope),
+            )
+        return snapshot_rev
+
     def get_session_reviewed_rev(
         self,
         binding: DirectoryBinding,

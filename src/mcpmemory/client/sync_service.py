@@ -1103,6 +1103,41 @@ def pull_until_caught_up(
     )
 
 
+def bootstrap_from_snapshot(
+    store: LocalMemoryStore,
+    api_client: MemoryApiClient,
+    *,
+    directory: Path | None = None,
+    page_limit: int = 100,
+) -> PullCycleResult:
+    """Install a verified consistent snapshot at S and then pull any events in (S, head]."""
+    binding = store.resolve_binding(directory)
+    if binding.mode is not BindingMode.REMOTE:
+        raise ValidationDomainError(
+            "local_mode_only",
+            "Fotografia consistente só está disponível para projetos remotos.",
+        )
+    snapshot = api_client.get_project_snapshot(binding.project_id)
+    installed_rev = store.install_consistent_snapshot(binding, snapshot)
+    follow_up = pull_until_caught_up(
+        store,
+        api_client,
+        directory=directory,
+        page_limit=page_limit,
+    )
+    return PullCycleResult(
+        applied_before=installed_rev,
+        applied_after=follow_up.applied_after,
+        cycle_until=follow_up.cycle_until,
+        server_head_after=follow_up.server_head_after,
+        events_applied=follow_up.events_applied,
+        pages_fetched=follow_up.pages_fetched,
+        cycles_executed=follow_up.cycles_executed,
+        more_available=follow_up.more_available,
+        applied_events=follow_up.applied_events,
+    )
+
+
 def build_review_summary(
     store: LocalMemoryStore,
     *,

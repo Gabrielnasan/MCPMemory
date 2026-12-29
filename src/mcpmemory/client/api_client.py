@@ -461,3 +461,10 @@ class MemoryApiClient:
                 ],
             )
         return "polling_fallback", []
+
+    def get_project_snapshot(self, project_id: UUID) -> dict[str, Any]:
+        """Download a read-only consistent project snapshot verified by SHA-256 digest."""
+        data = self._request_json("GET", f"/v1/projects/{project_id}/snapshot")
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada de /snapshot.")
+        return data
