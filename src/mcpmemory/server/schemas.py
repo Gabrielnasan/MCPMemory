@@ -405,3 +405,34 @@ class ProjectSnapshotResponse(BaseModel):
     memories: list[SnapshotMemoryItem]
     relations: list[SnapshotRelationItem]
     snapshot_digest: str = Field(min_length=64, max_length=64)
+
+
+class HybridSearchRequest(BaseModel):
+    """Optional hybrid search payload carrying a local query vector and model metadata."""
+
+    query: str = Field(min_length=1, max_length=512)
+    component: str | None = Field(default=None, max_length=128)
+    task: str | None = Field(default=None, max_length=128)
+    author: str | None = Field(default=None, max_length=128)
+    type: str | None = Field(default=None, max_length=64)
+    since: str | None = Field(default=None, max_length=64)
+    until: str | None = Field(default=None, max_length=64)
+    limit: int = Field(default=20, ge=1, le=100)
+    query_vector: list[float] | None = Field(default=None, max_length=4096)
+    model_name: str | None = Field(default=None, max_length=128)
+    model_revision: str | None = Field(default=None, max_length=64)
+    dimensions: int | None = Field(default=None, ge=1, le=4096)
+
+
+class HybridSearchResponse(BaseModel):
+    """Hybrid search response reporting whether RRF ran or fell back to textual search."""
+
+    query: str
+    source: str
+    project_id: UUID
+    generation: int
+    applied_rev: int
+    server_head: int | None
+    hybrid_used: bool
+    fallback_reason: str | None
+    hits: list[SearchHitResponse]

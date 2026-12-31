@@ -113,6 +113,16 @@ O procedimento:
 3. Reaplica de forma idempotente todas as exclusões de projeto, limpezas de geração e tombstones individuais via `mem-server-admin reapply-lifecycle`.
 4. Valida ausência de conteúdo, evidências ou jobs residuais via `mem-server-admin verify-purged` (encerra com código `1` se encontrar qualquer violação).
 
+## Perfil opcional com `pgvector` (F13)
+
+A stack padrão (`compose.yaml`) funciona integralmente em `postgres:17-alpine` **sem** `pgvector`. Caso deseje habilitar a extensão `vector` no PostgreSQL:
+
+```bash
+docker compose -f compose.yaml -f compose.pgvector.yaml up -d --build --wait
+```
+
+O overlay [compose.pgvector.yaml](../../compose.pgvector.yaml) troca apenas a imagem do serviço `db` para `pgvector/pgvector:pg17` e monta [docker/postgres/enable-pgvector.sql](../../docker/postgres/enable-pgvector.sql).
+
 ## Encerramento
 
 ```bash

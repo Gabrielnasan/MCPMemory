@@ -254,6 +254,10 @@ def _purge_project_content(
             {"project_id": project_id},
         )
         connection.execute(
+            text("DELETE FROM memory_embeddings WHERE project_id = :project_id"),
+            {"project_id": project_id},
+        )
+        connection.execute(
             text("DELETE FROM inbox_notifications WHERE project_id = :project_id"),
             {"project_id": project_id},
         )
@@ -311,6 +315,15 @@ def _purge_project_content(
             WHERE project_id = :project_id
               AND generation <= :gen
               AND state <> 'deleted'
+            """
+        ),
+        {"project_id": project_id, "gen": up_to_generation},
+    )
+    connection.execute(
+        text(
+            """
+            DELETE FROM memory_embeddings
+            WHERE project_id = :project_id AND generation <= :gen
             """
         ),
         {"project_id": project_id, "gen": up_to_generation},

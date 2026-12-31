@@ -338,7 +338,7 @@ def test_sqlite_v3_migrates_cleanly_to_v5_and_no_server_deps(tmp_path: Path) -> 
 
     with LocalMemoryStore(db_path) as store:
         ver = int(store._conn.execute("PRAGMA user_version").fetchone()[0])
-        assert ver == SCHEMA_VERSION == 5
+        assert ver == SCHEMA_VERSION == 6
         tables = {
             str(r[0])
             for r in store._conn.execute(

@@ -28,7 +28,7 @@ SESSION_ID_ENV = "MEM_SESSION_ID"
 LOCAL_SERVER_KEY = "local://"
 LOCAL_ACCOUNT_USERNAME = "local"
 DEFAULT_SESSION_ID = "tty-default"
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA_V3_SQL = """
 CREATE TABLE IF NOT EXISTS directory_bindings (
@@ -191,6 +191,38 @@ CREATE TABLE IF NOT EXISTS session_state (
     PRIMARY KEY (session_id, server_key, account_username, project_id, generation)
 );
 """
+
+_MIGRATE_V5_TO_V6_STATEMENTS: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS memory_embeddings (
+        scope_kind TEXT NOT NULL CHECK (scope_kind IN ('shared', 'private')),
+        server_key TEXT NOT NULL,
+        account_username TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK (generation >= 1),
+        item_id TEXT NOT NULL,
+        item_version INTEGER NOT NULL CHECK (item_version >= 1),
+        content_hash TEXT NOT NULL,
+        model_name TEXT NOT NULL,
+        model_revision TEXT NOT NULL,
+        dimensions INTEGER NOT NULL CHECK (dimensions >= 1 AND dimensions <= 4096),
+        normalized INTEGER NOT NULL DEFAULT 1 CHECK (normalized = 1),
+        vector_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (
+            scope_kind, server_key, account_username, project_id, generation,
+            item_id, model_name, model_revision
+        )
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_memory_embeddings_lookup
+        ON memory_embeddings (
+            scope_kind, server_key, account_username, project_id, generation,
+            model_name, model_revision, dimensions
+        )
+    """,
+)
 
 _MIGRATE_V4_TO_V5_STATEMENTS: tuple[str, ...] = (
     """
@@ -838,6 +870,8 @@ class LocalMemoryStore:
                 for statement in _MIGRATE_V3_TO_V4_STATEMENTS:
                     conn.execute(statement.strip())
                 self._apply_v5_migration(conn)
+                for statement in _MIGRATE_V5_TO_V6_STATEMENTS:
+                    conn.execute(statement.strip())
             else:
                 if current_version == 1:
                     for statement in _MIGRATE_V1_TO_V2_STATEMENTS:
@@ -851,6 +885,9 @@ class LocalMemoryStore:
                     self._backfill_fts_indexes(conn)
                 if current_version <= 4:
                     self._apply_v5_migration(conn)
+                if current_version <= 5:
+                    for statement in _MIGRATE_V5_TO_V6_STATEMENTS:
+                        conn.execute(statement.strip())
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     @staticmethod
@@ -1682,6 +1719,7 @@ class LocalMemoryStore:
                 note_id=str(note_id),
                 payload=updated_payload,
             )
+            self._delete_embedding_row(conn, binding, scope_kind="private", item_id=str(note_id))
         return PrivateNoteRecord(
             note_id=current.note_id,
             server_key=current.server_key,
@@ -1715,6 +1753,7 @@ class LocalMemoryStore:
                 ),
             )
             self._delete_private_fts(conn, binding, str(note_id))
+            self._delete_embedding_row(conn, binding, scope_kind="private", item_id=str(note_id))
 
     def get_or_create_approved_outbox(
         self,
@@ -2189,6 +2228,13 @@ class LocalMemoryStore:
                     is_deleted=is_deleted,
                     purged_marker=purged_marker,
                 )
+                if ev.kind in {"update", "delete"} or is_deleted:
+                    self._delete_embedding_row(
+                        conn,
+                        binding,
+                        scope_kind="shared",
+                        item_id=str(ev.memory_id),
+                    )
 
                 conn.execute(
                     """
@@ -2398,6 +2444,14 @@ class LocalMemoryStore:
                 """
                 DELETE FROM shared_relations
                 WHERE server_key = ? AND account_username = ? AND project_id = ?
+                """,
+                scope,
+            )
+            conn.execute(
+                """
+                DELETE FROM memory_embeddings
+                WHERE scope_kind = 'shared' AND server_key = ? AND account_username = ?
+                    AND project_id = ?
                 """,
                 scope,
             )
@@ -2935,3 +2989,185 @@ class LocalMemoryStore:
                 ),
             )
         return self.get_session_state(binding, session_id)
+
+    @staticmethod
+    def _delete_embedding_row(
+        conn: sqlite3.Connection,
+        binding: DirectoryBinding,
+        *,
+        scope_kind: str,
+        item_id: str,
+    ) -> None:
+        conn.execute(
+            """
+            DELETE FROM memory_embeddings
+            WHERE scope_kind = ? AND server_key = ? AND account_username = ?
+                AND project_id = ? AND generation = ? AND item_id = ?
+            """,
+            (
+                scope_kind,
+                binding.server_key,
+                binding.account_username,
+                str(binding.project_id),
+                binding.generation,
+                item_id,
+            ),
+        )
+
+    def upsert_embedding(
+        self,
+        binding: DirectoryBinding,
+        *,
+        scope_kind: str,
+        item_id: UUID,
+        item_version: int,
+        content_hash: str,
+        model_name: str,
+        model_revision: str,
+        dimensions: int,
+        vector: Sequence[float],
+    ) -> None:
+        """Persist a local normalized embedding scoped to project, generation, item and model."""
+        if scope_kind not in {"shared", "private"}:
+            raise ValidationDomainError(
+                "invalid_embedding_scope",
+                "scope_kind deve ser 'shared' ou 'private'.",
+            )
+        if len(vector) != dimensions:
+            raise ValidationDomainError(
+                "invalid_vector",
+                f"Dimensão do vetor ({len(vector)}) difere de {dimensions}.",
+            )
+        now = _utc_now_iso()
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO memory_embeddings (
+                    scope_kind, server_key, account_username, project_id, generation,
+                    item_id, item_version, content_hash, model_name, model_revision,
+                    dimensions, normalized, vector_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT (
+                    scope_kind, server_key, account_username, project_id, generation,
+                    item_id, model_name, model_revision
+                ) DO UPDATE SET
+                    item_version = excluded.item_version,
+                    content_hash = excluded.content_hash,
+                    dimensions = excluded.dimensions,
+                    vector_json = excluded.vector_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    scope_kind,
+                    binding.server_key,
+                    binding.account_username,
+                    str(binding.project_id),
+                    binding.generation,
+                    str(item_id),
+                    item_version,
+                    content_hash,
+                    model_name,
+                    model_revision,
+                    dimensions,
+                    json.dumps([float(v) for v in vector]),
+                    now,
+                ),
+            )
+
+    def list_embeddings(
+        self,
+        binding: DirectoryBinding,
+        *,
+        scope_kind: str,
+        model_name: str,
+        model_revision: str,
+        dimensions: int,
+    ) -> dict[UUID, tuple[int, str, tuple[float, ...]]]:
+        """Return `{item_id: (item_version, content_hash, vector)}` for matching model spec."""
+        rows = self._conn.execute(
+            """
+            SELECT item_id, item_version, content_hash, vector_json
+            FROM memory_embeddings
+            WHERE scope_kind = ? AND server_key = ? AND account_username = ?
+                AND project_id = ? AND generation = ?
+                AND model_name = ? AND model_revision = ? AND dimensions = ?
+            """,
+            (
+                scope_kind,
+                binding.server_key,
+                binding.account_username,
+                str(binding.project_id),
+                binding.generation,
+                model_name,
+                model_revision,
+                dimensions,
+            ),
+        ).fetchall()
+        result: dict[UUID, tuple[int, str, tuple[float, ...]]] = {}
+        for row in rows:
+            raw_vec = json.loads(str(row["vector_json"]))
+            vec = tuple(float(v) for v in raw_vec)
+            result[UUID(str(row["item_id"]))] = (
+                int(row["item_version"]),
+                str(row["content_hash"]),
+                vec,
+            )
+        return result
+
+    def delete_embeddings_for_item(
+        self,
+        binding: DirectoryBinding,
+        *,
+        scope_kind: str,
+        item_id: UUID,
+    ) -> None:
+        """Delete cached embeddings for a single shared or private item."""
+        with self._transaction() as conn:
+            self._delete_embedding_row(conn, binding, scope_kind=scope_kind, item_id=str(item_id))
+
+    def count_embeddings(
+        self,
+        binding: DirectoryBinding,
+        *,
+        model_name: str | None = None,
+        model_revision: str | None = None,
+    ) -> dict[str, int]:
+        """Count locally stored shared and private embeddings for the bound project."""
+        if model_name is not None and model_revision is not None:
+            rows = self._conn.execute(
+                """
+                SELECT scope_kind, COUNT(*) AS cnt
+                FROM memory_embeddings
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                    AND generation = ? AND model_name = ? AND model_revision = ?
+                GROUP BY scope_kind
+                """,
+                (
+                    binding.server_key,
+                    binding.account_username,
+                    str(binding.project_id),
+                    binding.generation,
+                    model_name,
+                    model_revision,
+                ),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                """
+                SELECT scope_kind, COUNT(*) AS cnt
+                FROM memory_embeddings
+                WHERE server_key = ? AND account_username = ? AND project_id = ?
+                    AND generation = ?
+                GROUP BY scope_kind
+                """,
+                (
+                    binding.server_key,
+                    binding.account_username,
+                    str(binding.project_id),
+                    binding.generation,
+                ),
+            ).fetchall()
+        counts = {"shared": 0, "private": 0}
+        for row in rows:
+            counts[str(row["scope_kind"])] = int(row["cnt"])
+        return counts

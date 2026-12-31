@@ -519,9 +519,35 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument("--until", default=None)
     search_parser.add_argument("--include-private", action="store_true")
     search_parser.add_argument("--offline", action="store_true")
+    search_parser.add_argument(
+        "--hybrid",
+        action="store_true",
+        help="Ativa busca híbrida opcional (embeddings locais sob demanda + RRF).",
+    )
+    search_parser.add_argument("--model", default=None, help="Nome opcional do modelo local.")
     search_parser.add_argument("--limit", type=int, default=20)
     search_parser.add_argument("--dir", dest="workspace_dir", default=None)
     search_parser.add_argument("--json", action="store_true", dest="as_json")
+
+    emb_parser = subparsers.add_parser(
+        "embeddings",
+        help="Gerencia índice opcional de embeddings locais (sem APIs pagas).",
+    )
+    emb_subs = emb_parser.add_subparsers(dest="embeddings_action", required=True)
+    emb_idx = emb_subs.add_parser("index", help="Indexa embeddings locais sob demanda.")
+    emb_idx.add_argument("--include-private", action="store_true", default=True)
+    emb_idx.add_argument("--no-private", action="store_false", dest="include_private")
+    emb_idx.add_argument("--model", default=None)
+    emb_idx.add_argument("--dir", dest="workspace_dir", default=None)
+    emb_idx.add_argument("--json", action="store_true", dest="as_json")
+    emb_st = emb_subs.add_parser("status", help="Exibe contagem e ciclo de vida dos embeddings.")
+    emb_st.add_argument("--model", default=None)
+    emb_st.add_argument("--dir", dest="workspace_dir", default=None)
+    emb_st.add_argument("--json", action="store_true", dest="as_json")
+    emb_ev = emb_subs.add_parser(
+        "eval", help="Avalia busca textual vs híbrida (top-5, latência, memória e idle unload)."
+    )
+    emb_ev.add_argument("--json", action="store_true", dest="as_json")
 
     link_parser = subparsers.add_parser(
         "link",
@@ -1878,50 +1904,75 @@ def _cmd_search(args: argparse.Namespace, client_factory: ClientFactory) -> int:
                 api_client = client_factory(creds.server_url, creds.token, creds.ca_cert)
             except DomainError:
                 api_client = None
+        hybrid_used: bool | None = None
+        fallback_reason: str | None = None
         try:
-            result = search_memories_unified(
-                store, api_client, filters=filters, directory=directory
-            )
+            if getattr(args, "hybrid", False):
+                from mcpmemory.client.search import hybrid_search_memories_unified
+                from mcpmemory.retrieval.embeddings import create_local_embedder
+
+                embedder = None
+                try:
+                    embedder = create_local_embedder(
+                        model_name=getattr(args, "model", None),
+                        start_timer=False,
+                    )
+                    report = hybrid_search_memories_unified(
+                        store,
+                        api_client,
+                        filters=filters,
+                        embedder=embedder,
+                        directory=directory,
+                    )
+                finally:
+                    if embedder is not None:
+                        embedder.unload()
+                result = report.result
+                hybrid_used = report.hybrid_used
+                fallback_reason = report.fallback_reason
+            else:
+                result = search_memories_unified(
+                    store, api_client, filters=filters, directory=directory
+                )
         finally:
             if api_client is not None:
                 api_client.close()
 
     if args.as_json:
-        print(
-            json.dumps(
+        out_payload: dict[str, object] = {
+            "query": result.query,
+            "source": result.source,
+            "project_id": str(result.project_id),
+            "generation": result.generation,
+            "applied_rev": result.applied_rev,
+            "server_head": result.server_head,
+            "hits": [
                 {
-                    "query": result.query,
-                    "source": result.source,
-                    "project_id": str(result.project_id),
-                    "generation": result.generation,
-                    "applied_rev": result.applied_rev,
-                    "server_head": result.server_head,
-                    "hits": [
-                        {
-                            "visibility": h.visibility,
-                            "source": h.source,
-                            "memory_id": str(h.memory_id),
-                            "title": h.title,
-                            "snippet": h.snippet,
-                            "type": h.memory_type,
-                            "author_username": h.author_username,
-                            "components": list(h.components),
-                            "task": h.task,
-                            "branch": h.branch,
-                            "commit": h.commit,
-                            "version": h.current_version,
-                            "rev": h.event_rev,
-                            "applied_rev": h.applied_rev,
-                            "match_reason": h.match_reason,
-                            "tier": h.tier,
-                            "rank_score": h.rank_score,
-                        }
-                        for h in result.hits
-                    ],
-                },
-                ensure_ascii=False,
-            )
-        )
+                    "visibility": h.visibility,
+                    "source": h.source,
+                    "memory_id": str(h.memory_id),
+                    "title": h.title,
+                    "snippet": h.snippet,
+                    "type": h.memory_type,
+                    "author_username": h.author_username,
+                    "components": list(h.components),
+                    "task": h.task,
+                    "branch": h.branch,
+                    "commit": h.commit,
+                    "version": h.current_version,
+                    "rev": h.event_rev,
+                    "applied_rev": h.applied_rev,
+                    "match_reason": h.match_reason,
+                    "tier": h.tier,
+                    "rank_score": h.rank_score,
+                }
+                for h in result.hits
+            ],
+        }
+        if hybrid_used is not None:
+            out_payload["hybrid_used"] = hybrid_used
+            out_payload["fallback_reason"] = fallback_reason
+        print(json.dumps(out_payload, ensure_ascii=False))
         return 0
     if not result.hits:
         print(
@@ -2230,6 +2281,101 @@ def _cmd_watch(args: argparse.Namespace, client_factory: ClientFactory) -> int:
     return 0
 
 
+def _cmd_embeddings(args: argparse.Namespace) -> int:
+    from mcpmemory.client.search import index_local_embeddings
+    from mcpmemory.retrieval.embeddings import create_local_embedder
+    from mcpmemory.retrieval.evaluation import default_leds_eval_dataset, evaluate_search_methods
+
+    action = args.embeddings_action
+    if action == "eval":
+        docs, cases = default_leds_eval_dataset()
+        report = evaluate_search_methods(docs, cases)
+        payload = {
+            "cases_evaluated": report.cases_evaluated,
+            "model_name": report.model_name,
+            "model_revision": report.model_revision,
+            "dimensions": report.dimensions,
+            "unloaded_after_idle": report.unloaded_after_idle,
+            "textual": {
+                "hit_at_5": report.textual.hit_at_5,
+                "recall_at_5": report.textual.recall_at_5,
+                "precision_at_5": report.textual.precision_at_5,
+                "mrr": report.textual.mrr,
+                "avg_latency_ms": report.textual.avg_latency_ms,
+                "peak_memory_kib": report.textual.peak_memory_kib,
+            },
+            "hybrid": {
+                "hit_at_5": report.hybrid.hit_at_5,
+                "recall_at_5": report.hybrid.recall_at_5,
+                "precision_at_5": report.hybrid.precision_at_5,
+                "mrr": report.hybrid.mrr,
+                "avg_latency_ms": report.hybrid.avg_latency_ms,
+                "peak_memory_kib": report.hybrid.peak_memory_kib,
+            },
+        }
+        if args.as_json:
+            print(json.dumps(payload, ensure_ascii=False))
+            return 0
+        print(
+            f"Avaliação ({report.cases_evaluated} casos, "
+            f"{report.model_name}@{report.model_revision}):\n"
+            f"  Textual: hit@5={report.textual.hit_at_5} mrr={report.textual.mrr} "
+            f"lat={report.textual.avg_latency_ms}ms pico={report.textual.peak_memory_kib}KiB\n"
+            f"  Híbrida: hit@5={report.hybrid.hit_at_5} mrr={report.hybrid.mrr} "
+            f"lat={report.hybrid.avg_latency_ms}ms pico={report.hybrid.peak_memory_kib}KiB\n"
+            f"  Idle unload confirmado: {report.unloaded_after_idle}"
+        )
+        return 0
+
+    directory = _parse_dir(args.workspace_dir)
+    embedder = create_local_embedder(model_name=args.model, start_timer=False)
+    with LocalMemoryStore() as store:
+        binding = store.resolve_binding(directory)
+        if action == "status":
+            counts = store.count_embeddings(
+                binding,
+                model_name=embedder.spec.model_name,
+                model_revision=embedder.spec.model_revision,
+            )
+            st = embedder.status()
+            if args.as_json:
+                print(
+                    json.dumps(
+                        {
+                            "model_name": st.model_name,
+                            "model_revision": st.model_revision,
+                            "dimensions": st.dimensions,
+                            "is_loaded": st.is_loaded,
+                            "counts": counts,
+                        }
+                    )
+                )
+                return 0
+            print(
+                f"Embeddings ({st.model_name}@{st.model_revision}, dim={st.dimensions}): "
+                f"shared={counts['shared']} private={counts['private']} loaded={st.is_loaded}"
+            )
+            return 0
+
+        try:
+            summary = index_local_embeddings(
+                store,
+                embedder,
+                directory=directory,
+                include_private=bool(args.include_private),
+            )
+        finally:
+            embedder.unload()
+    if args.as_json:
+        print(json.dumps({**summary, "is_loaded_after": embedder.is_loaded}))
+        return 0
+    print(
+        f"Indexação concluída: shared={summary['shared_indexed']} "
+        f"private={summary['private_indexed']} (loaded={embedder.is_loaded})."
+    )
+    return 0
+
+
 def _cmd_help(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     parser.print_help()
     print("\nSubcomandos unificados no chat (Skills Claude Code / Codex):")
@@ -2295,6 +2441,8 @@ def main(
             return _cmd_sync(args, resolved_factory)
         if args.command == "search":
             return _cmd_search(args, resolved_factory)
+        if args.command == "embeddings":
+            return _cmd_embeddings(args)
         if args.command == "link":
             return _cmd_link(args)
         if args.command == "graph":

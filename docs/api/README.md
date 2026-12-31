@@ -60,3 +60,11 @@ Retorna uma fotografia consistente da geração atual do projeto na revisão `sn
 - Inclui `project_id`, `generation`, `snapshot_rev`, `project_state`, `memories` (versões vigentes e tombstones sem conteúdo), `relations` e `snapshot_digest` (SHA-256 canônico).
 - O servidor **nunca** aceita envio de fotografia pelo cliente (`POST`/`PUT` retornam `405 Method Not Allowed`).
 - O cliente (`mem pull --from-snapshot` / `mem sync --from-snapshot`) valida o digest antes de substituir atomicamente apenas o espelho compartilhado, preservando notas privadas e `outbox_operations` e exigindo nova confirmação de revisão em cada sessão.
+
+### `POST /v1/projects/{project_id}/search/hybrid` (F13 — opcional)
+
+Executa busca textual no PostgreSQL e, quando o cliente envia um vetor de consulta local (`query_vector`, `model_name`, `model_revision`, `dimensions`), funde com os resultados vetoriais autorizados da geração atual via *Reciprocal Rank Fusion* (RRF):
+
+- O servidor **nunca** carrega modelos de IA nem chama APIs externas/pagas.
+- Sem `query_vector` (`fallback_reason="vector_disabled"`) ou sem embeddings indexados (`fallback_reason="vector_index_empty"`), devolve imediatamente os resultados textuais (**T14**).
+- Vetores de notas privadas nunca são enviados a este endpoint.

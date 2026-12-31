@@ -216,8 +216,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Falha na montagem da fotografia descarta a cópia temporária sem corromper o espelho local.
   - Restauração em PostgreSQL isolado valida integridade e não ressuscita dados excluídos.
 - **Testes necessários:** Variações de **T05** (recuperação por snapshot) e teste automatizado de backup + exclusão + restauração isolada.
-- **Status de implementação:** Em revisão.
-- **Branch / PR:** `feat/snapshot-and-restore`.
+- **Status de implementação:** Concluída (`55677b3`).
+- **Branch / PR:** `feat/snapshot-and-restore` / [PR #17](https://github.com/Gabrielnasan/MCPMemory/pull/17).
 
 ### F13 — Busca híbrida opcional (embeddings locais sob demanda + *idle unload* + RRF)
 
@@ -229,8 +229,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Recursos do modelo local são descarregados automaticamente após o tempo limite de ociosidade.
   - Vetores privados nunca saem do dispositivo; indexação ocorre fora da transação de publicação e descarta tarefas obsoletas.
 - **Testes necessários:** **T14** com índice vetorial indisponível, testes de RRF, invalidação por versão/geração, teste de *idle unload* e benchmark de avaliação.
-- **Status de implementação:** Pendente.
-- **Branch / PR:** `feat/hybrid-search` (ainda não criada).
+- **Status de implementação:** Em revisão.
+- **Branch / PR:** `feat/hybrid-search`.
 
 ### F14 — Benchmark VPS 1 vCPU / 1 GB RAM, endurecimento e release v1.0
 
