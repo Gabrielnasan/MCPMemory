@@ -4,17 +4,39 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcpmemory"
-version = "0.1.0.dev0"
-description = "Collaborative memory for AI coding agents"
+version = "1.0.0"
+description = "Collaborative local-first memory for AI coding agents (MCP, Skills, Hooks)"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
+authors = [
+  { name = "MCPMemory Contributors" },
+]
+keywords = ["mcp", "memory", "ai-agents", "claude-code", "codex", "sqlite", "postgresql"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Software Development :: Libraries :: Application Frameworks",
+  "Topic :: Software Development :: Version Control",
+]
 dependencies = [
   "httpx>=0.28",
   "pydantic>=2.9",
   "pydantic-settings>=2.6",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Gabrielnasan/MCPMemory"
+Repository = "https://github.com/Gabrielnasan/MCPMemory"
+Issues = "https://github.com/Gabrielnasan/MCPMemory/issues"
+Changelog = "https://github.com/Gabrielnasan/MCPMemory/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 server = [

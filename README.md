@@ -9,7 +9,7 @@ Memória colaborativa para agentes de IA, implementando a especificação em [sp
 
 ## Estado atual
 
-O projeto concluiu as fases **F00**–**F12** em `main` (`55677b3`) e encontra-se na fase **F13 — Busca híbrida opcional (embeddings locais sob demanda + *idle unload* + RRF)** (`feat/hybrid-search`):
+O projeto concluiu integralmente as fases **F00**–**F13** em `main` (`e243fd8`) e prepara o fechamento **v1.0.0** na branch `release/v1.0` (**F14** — benchmark real de **1 vCPU / 1 GB RAM** em [vps-1vcpu-1gb-benchmark.md](docs/testing/vps-1vcpu-1gb-benchmark.md) com **`129.47 MiB`** agregados, `OOMKilled: false` e `0` erros, mais workflows de publicação para PyPI, GHCR e GitHub Releases):
 
 - Pacote base leve do cliente (`mcpmemory`) desacoplado do extra opcional de servidor (`mcpmemory[server]`).
 - Camada de domínio pura (`src/mcpmemory/domain/`) para identidade, papéis (`reader`, `collaborator`, `owner`), projetos, tokens pessoais (`mem_pat_...` com hash SHA-256), operações (`create`/`update`/`delete`), chaves exclusivas e `source_refs`.

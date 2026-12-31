@@ -36,6 +36,7 @@ services:
     cpus: 0.50
 
   migrate:
+    image: ${MEM_API_IMAGE:-ghcr.io/gabrielnasan/mcpmemory:1.0.0}
     build:
       context: .
       dockerfile: docker/Dockerfile
@@ -51,6 +52,7 @@ services:
     cpus: 0.50
 
   api:
+    image: ${MEM_API_IMAGE:-ghcr.io/gabrielnasan/mcpmemory:1.0.0}
     build:
       context: .
       dockerfile: docker/Dockerfile

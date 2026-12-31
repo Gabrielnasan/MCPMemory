@@ -1,0 +1,141 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-verify:
+    name: Build, verify and checksum packages
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      major_minor: ${{ steps.meta.outputs.major_minor }}
+      image_repo: ${{ steps.meta.outputs.image_repo }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - run: uv sync --frozen --all-groups --extra server
+      - name: Verify tag matches pyproject.toml version
+        id: meta
+        run: |
+          python -c '
+          import os, pathlib, tomllib
+          data = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
+          pkg_version = str(data["project"]["version"])
+          ref = os.environ.get("GITHUB_REF", "")
+          if ref.startswith("refs/tags/v"):
+              tag_version = ref.removeprefix("refs/tags/v")
+              assert tag_version == pkg_version, f"Tag {tag_version} != pyproject {pkg_version}"
+          parts = pkg_version.split(".")
+          major_minor = f"{parts[0]}.{parts[1]}" if len(parts) >= 2 else pkg_version
+          repo_lower = os.environ["GITHUB_REPOSITORY"].lower()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={pkg_version}\n")
+              fh.write(f"major_minor={major_minor}\n")
+              fh.write(f"image_repo=ghcr.io/{repo_lower}\n")
+          '
+      - run: uv run --frozen ruff check .
+      - run: uv run --frozen ruff format --check .
+      - run: uv run --frozen mypy
+      - name: Build sdist and wheel
+        run: |
+          rm -rf dist
+          uv build --out-dir dist
+          (cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+      - name: Verify standalone wheel install without server extras
+        run: |
+          python -m venv /tmp/wheel-smoke
+          /tmp/wheel-smoke/bin/pip install --quiet dist/*.whl
+          /tmp/wheel-smoke/bin/mem --version | grep -F "mem ${{ steps.meta.outputs.version }}"
+          /tmp/wheel-smoke/bin/python -c "
+          import importlib.util
+          forbidden = ('fastapi', 'sqlalchemy', 'psycopg', 'alembic')
+          found = [m for m in forbidden if importlib.util.find_spec(m) is not None]
+          assert not found, f'Unexpected server dependencies in wheel: {found}'
+          "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+
+  publish-ghcr:
+    name: Publish Docker image to GHCR
+    needs: build-and-verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: true
+          tags: |
+            ${{ needs.build-and-verify.outputs.image_repo }}:${{ needs.build-and-verify.outputs.version }}
+            ${{ needs.build-and-verify.outputs.image_repo }}:${{ needs.build-and-verify.outputs.major_minor }}
+            ${{ needs.build-and-verify.outputs.image_repo }}:latest
+          labels: |
+            org.opencontainers.image.title=MCPMemory
+            org.opencontainers.image.description=Collaborative local-first memory server for AI coding agents
+            org.opencontainers.image.version=${{ needs.build-and-verify.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+  publish-pypi:
+    name: Publish package to PyPI (Trusted Publishing)
+    needs: build-and-verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+
+  github-release:
+    name: Create GitHub Release
+    needs: [build-and-verify, publish-ghcr]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt

@@ -229,8 +229,8 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Recursos do modelo local são descarregados automaticamente após o tempo limite de ociosidade.
   - Vetores privados nunca saem do dispositivo; indexação ocorre fora da transação de publicação e descarta tarefas obsoletas.
 - **Testes necessários:** **T14** com índice vetorial indisponível, testes de RRF, invalidação por versão/geração, teste de *idle unload* e benchmark de avaliação.
-- **Status de implementação:** Em revisão.
-- **Branch / PR:** `feat/hybrid-search`.
+- **Status de implementação:** Concluída (`e243fd8`).
+- **Branch / PR:** `feat/hybrid-search` / [PR #18](https://github.com/Gabrielnasan/MCPMemory/pull/18).
 
 ### F14 — Benchmark VPS 1 vCPU / 1 GB RAM, endurecimento e release v1.0
 
@@ -242,5 +242,5 @@ Este documento organiza todas as funcionalidades necessárias para entregar a ve
   - Stack remota opera de forma estável sob limite real de 1 vCPU / 1 GB RAM sem OOM kill, com métricas registradas em `docs/testing/`.
   - Cobertura geral ≥ 85% e cobertura do domínio crítico ≥ 95%.
 - **Testes necessários:** Regressão completa, testes de desempenho 1 vCPU / 1 GB RAM, auditoria de dependências/segurança e smoke de clone limpo.
-- **Status de implementação:** Pendente.
-- **Branch / PR:** `release/v1.0` (ainda não criada).
+- **Status de implementação:** Em revisão.
+- **Branch / PR:** `release/v1.0`.
