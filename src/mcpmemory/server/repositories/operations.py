@@ -786,6 +786,21 @@ def submit_operation(
         connection.execute(
             text(
                 """
+                DELETE FROM memory_embeddings
+                WHERE project_id = :project_id
+                  AND generation = :generation
+                  AND memory_id = :memory_id
+                """
+            ),
+            {
+                "project_id": project_id,
+                "generation": current_generation,
+                "memory_id": validated.memory_id,
+            },
+        )
+        connection.execute(
+            text(
+                """
                 UPDATE jobs
                 SET status = 'discarded'
                 WHERE project_id = :project_id
@@ -888,6 +903,21 @@ def submit_operation(
                     relation_data = NULL,
                     search_tsv = NULL,
                     purged_at = COALESCE(purged_at, now())
+                WHERE project_id = :project_id
+                  AND generation = :generation
+                  AND memory_id = :memory_id
+                """
+            ),
+            {
+                "project_id": project_id,
+                "generation": current_generation,
+                "memory_id": validated.memory_id,
+            },
+        )
+        connection.execute(
+            text(
+                """
+                DELETE FROM memory_embeddings
                 WHERE project_id = :project_id
                   AND generation = :generation
                   AND memory_id = :memory_id

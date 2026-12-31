@@ -14,10 +14,12 @@ from mcpmemory.domain.errors import DomainError
 from mcpmemory.domain.models import AuthenticatedPrincipal, Project, ProjectMember
 from mcpmemory.domain.operations import MemoryPayload, SubmitOperationCommand
 from mcpmemory.graph.models import RelationPayload
+from mcpmemory.retrieval.embeddings import EmbeddingModelSpec
 from mcpmemory.retrieval.text_search import SearchFilters
 from mcpmemory.server import worker as worker_mod
 from mcpmemory.server.auth import get_current_principal
 from mcpmemory.server.db import user_transaction
+from mcpmemory.server.repositories import embeddings as embeddings_repo
 from mcpmemory.server.repositories import graph as graph_repo
 from mcpmemory.server.repositories import lifecycle as lifecycle_repo
 from mcpmemory.server.repositories import operations as operations_repo
@@ -29,6 +31,8 @@ from mcpmemory.server.schemas import (
     CreateProjectRequest,
     EventPageResponse,
     EventPayloadResponse,
+    HybridSearchRequest,
+    HybridSearchResponse,
     ImpactedNodeResponse,
     ImpactPathResponse,
     ImpactResponse,
@@ -723,6 +727,80 @@ def search_memories(
         generation=result.generation,
         applied_rev=result.applied_rev,
         server_head=result.server_head,
+        hits=[
+            SearchHitResponse(
+                visibility=h.visibility,
+                source=h.source,
+                memory_id=h.memory_id,
+                title=h.title,
+                snippet=h.snippet,
+                type=h.memory_type,
+                author_username=h.author_username,
+                components=list(h.components),
+                task=h.task,
+                branch=h.branch,
+                commit=h.commit,
+                version=h.current_version,
+                rev=h.event_rev,
+                applied_rev=h.applied_rev,
+                match_reason=h.match_reason,
+                tier=h.tier,
+                rank_score=h.rank_score,
+                updated_at=h.updated_at,
+            )
+            for h in result.hits
+        ],
+    )
+
+
+@router.post("/projects/{project_id}/search/hybrid", response_model=HybridSearchResponse)
+def hybrid_search_memories(
+    project_id: UUID,
+    payload: HybridSearchRequest,
+    principal: Annotated[AuthenticatedPrincipal, Depends(get_current_principal)],
+    engine: Annotated[Engine, Depends(_get_engine)],
+) -> HybridSearchResponse:
+    filters = SearchFilters(
+        query=payload.query,
+        component=payload.component,
+        task=payload.task,
+        author=payload.author,
+        memory_type=payload.type,
+        since=payload.since,
+        until=payload.until,
+        limit=payload.limit,
+    )
+    spec: EmbeddingModelSpec | None = None
+    if (
+        payload.query_vector is not None
+        and payload.model_name
+        and payload.model_revision
+        and payload.dimensions is not None
+    ):
+        spec = EmbeddingModelSpec(
+            model_name=payload.model_name,
+            model_revision=payload.model_revision,
+            dimensions=payload.dimensions,
+            normalized=True,
+        )
+    with user_transaction(engine, principal.user_id) as connection:
+        result, hybrid_used, fallback_reason = embeddings_repo.hybrid_search_project_memories(
+            connection,
+            user_id=principal.user_id,
+            project_id=project_id,
+            filters=filters,
+            query_vector=payload.query_vector,
+            spec=spec,
+        )
+    return HybridSearchResponse(
+        query=result.query,
+        source=result.source,
+        project_id=result.project_id,
+        generation=result.generation,
+        applied_rev=result.applied_rev,
+        server_head=result.server_head,
+        hybrid_used=hybrid_used,
+        fallback_reason=fallback_reason,
         hits=[
             SearchHitResponse(
                 visibility=h.visibility,

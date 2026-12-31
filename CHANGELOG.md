@@ -8,7 +8,12 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ### Adicionado
 
-- **F12 (`feat/snapshot-and-restore`):**
+- **F13 (`feat/hybrid-search`):**
+  - Embeddings locais sob demanda em Python puro (`src/mcpmemory/retrieval/embeddings.py`) com `HashingLocalEmbeddingBackend` (zero dependências extras ou APIs pagas) e `IdleManagedEmbedder` (*thread-safe*, carregamento preguiçoso e liberação automática de recursos após ociosidade).
+  - Fusão *Reciprocal Rank Fusion* (`src/mcpmemory/retrieval/hybrid.py`) preservando prioridade exata de IDs/símbolos e fallback textual imediato (**T14**), além de harness de avaliação comparando top-5, MRR, latência, pico de memória e *idle unload* (`src/mcpmemory/retrieval/evaluation.py`, `docs/testing/hybrid-search-eval.md`).
+  - SQLite local `v5 → v6` (`memory_embeddings` separando `shared` e `private`, com invalidação automática em edição/remoção/revogação/snapshot) e migração PostgreSQL `0008_optional_embeddings` (`DOUBLE PRECISION[]` com RLS e invalidação em `operations`, `lifecycle`, `backup_restore` e `verify_purged_derivatives`).
+  - Endpoint `POST /v1/projects/{project_id}/search/hybrid`, overlay opcional `compose.pgvector.yaml`, worker `kind='index_embedding'` fora da transação de publicação, flag `mem search --hybrid`, comandos `mem embeddings index|status|eval` e ADR `0009`.
+- **F12 (`feat/snapshot-and-restore`, PR #17 / `55677b3`):**
   - Helper puro de domínio `compute_snapshot_digest` (`src/mcpmemory/domain/snapshot.py`) e endpoint somente leitura `GET /v1/projects/{project_id}/snapshot` (`src/mcpmemory/server/repositories/snapshot.py`) retornando memórias vigentes, tombstones e relações da geração atual com SHA-256 canônico sob RLS.
   - Instalação atômica local `LocalMemoryStore.install_consistent_snapshot`, `bootstrap_from_snapshot` e flag `--from-snapshot` em `mem pull` e `mem sync`, validando o digest antes de qualquer mutação, preservando `private_notes`/`outbox_operations` e exigindo nova confirmação de revisão em cada sessão (**T05**).
   - Módulo `src/mcpmemory/server/backup_restore.py`, comandos `mem-server-admin export-tombstones`, `reapply-lifecycle` e `verify-purged`, e script `docker/backup/restore.sh` validados em restauração isolada entre dois bancos PostgreSQL 17 sem ressurreição de dados excluídos ou limpos.

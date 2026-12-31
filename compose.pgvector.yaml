@@ -1,0 +1,10 @@
+# Overlay opcional para habilitar pgvector no PostgreSQL remoto (F13).
+# A stack padrão (compose.yaml) permanece 100% funcional sem pgvector.
+# Uso: docker compose -f compose.yaml -f compose.pgvector.yaml up -d --build --wait
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/initdb:/docker-entrypoint-initdb.d:ro
+      - ./docker/postgres/enable-pgvector.sql:/docker-entrypoint-initdb.d/99-enable-pgvector.sql:ro

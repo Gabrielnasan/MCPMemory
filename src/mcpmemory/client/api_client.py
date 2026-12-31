@@ -468,3 +468,44 @@ class MemoryApiClient:
         if not isinstance(data, dict):
             raise DomainError("invalid_response", "Resposta inesperada de /snapshot.")
         return data
+
+    def hybrid_search_memories(
+        self,
+        project_id: UUID,
+        *,
+        query: str,
+        component: str | None = None,
+        task: str | None = None,
+        author: str | None = None,
+        memory_type: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 20,
+        query_vector: list[float] | None = None,
+        model_name: str | None = None,
+        model_revision: str | None = None,
+        dimensions: int | None = None,
+    ) -> dict[str, Any]:
+        """Query optional server hybrid search; server never loads ML models or paid APIs."""
+        body: dict[str, Any] = {
+            "query": query,
+            "component": component,
+            "task": task,
+            "author": author,
+            "type": memory_type,
+            "since": since,
+            "until": until,
+            "limit": limit,
+            "query_vector": query_vector,
+            "model_name": model_name,
+            "model_revision": model_revision,
+            "dimensions": dimensions,
+        }
+        data = self._request_json(
+            "POST",
+            f"/v1/projects/{project_id}/search/hybrid",
+            json_body=body,
+        )
+        if not isinstance(data, dict):
+            raise DomainError("invalid_response", "Resposta inesperada de /search/hybrid.")
+        return data

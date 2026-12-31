@@ -157,6 +157,10 @@ def reapply_lifecycle_ledger(connection: Connection, ledger: dict[str, Any]) -> 
                 {"pid": project_id},
             )
             connection.execute(
+                text("DELETE FROM memory_embeddings WHERE project_id = :pid"),
+                {"pid": project_id},
+            )
+            connection.execute(
                 text("DELETE FROM inbox_notifications WHERE project_id = :pid"),
                 {"pid": project_id},
             )
@@ -223,6 +227,15 @@ def reapply_lifecycle_ledger(connection: Connection, ledger: dict[str, Any]) -> 
                     WHERE project_id = :pid
                       AND generation < :new_gen
                       AND status = 'pending'
+                    """
+                ),
+                {"pid": project_id, "new_gen": new_generation},
+            )
+            connection.execute(
+                text(
+                    """
+                    DELETE FROM memory_embeddings
+                    WHERE project_id = :pid AND generation < :new_gen
                     """
                 ),
                 {"pid": project_id, "new_gen": new_generation},
@@ -306,6 +319,15 @@ def reapply_lifecycle_ledger(connection: Connection, ledger: dict[str, Any]) -> 
                   AND generation = :gen
                   AND (source_id = :mid OR target_id = :mid)
                   AND state <> 'deleted'
+                """
+            ),
+            {"pid": project_id, "gen": generation, "mid": memory_id},
+        )
+        connection.execute(
+            text(
+                """
+                DELETE FROM memory_embeddings
+                WHERE project_id = :pid AND generation = :gen AND memory_id = :mid
                 """
             ),
             {"pid": project_id, "gen": generation, "mid": memory_id},
@@ -425,10 +447,30 @@ def verify_purged_derivatives(connection: Connection) -> dict[str, int]:
             )
         ).scalar_one()
     )
+    stale_embeddings = int(
+        connection.execute(
+            text(
+                """
+                SELECT COUNT(*)
+                FROM memory_embeddings AS me
+                JOIN projects AS p ON p.id = me.project_id
+                LEFT JOIN memories AS m
+                  ON m.project_id = me.project_id
+                 AND m.generation = me.generation
+                 AND m.id = me.memory_id
+                WHERE p.state = 'deleted'
+                   OR me.generation < p.generation
+                   OR m.state = 'deleted'
+                   OR me.item_version <> m.current_version
+                """
+            )
+        ).scalar_one()
+    )
     return {
         "deleted_memories_with_content": deleted_memories_with_content,
         "deleted_projects_with_content": deleted_projects_with_content,
         "old_gen_rows_with_content": old_gen_rows_with_content,
         "deleted_relations_with_evidence": deleted_relations_with_evidence,
         "stale_pending_jobs": stale_pending_jobs,
+        "stale_embeddings": stale_embeddings,
     }
