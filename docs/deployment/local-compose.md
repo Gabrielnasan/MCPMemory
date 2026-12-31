@@ -123,6 +123,32 @@ docker compose -f compose.yaml -f compose.pgvector.yaml up -d --build --wait
 
 O overlay [compose.pgvector.yaml](../../compose.pgvector.yaml) troca apenas a imagem do serviço `db` para `pgvector/pgvector:pg17` e monta [docker/postgres/enable-pgvector.sql](../../docker/postgres/enable-pgvector.sql).
 
+## Uso de imagem pré-compilada (GHCR) e publicação da release (F14)
+
+Em uma VPS de 1 vCPU / 1 GB RAM, prefira baixar a imagem publicada pelo workflow `.github/workflows/release.yml` em vez de compilar localmente:
+
+```bash
+docker compose pull
+docker compose up -d --wait
+```
+
+A tag padrão usada por [compose.yaml](../../compose.yaml) é `ghcr.io/gabrielnasan/mcpmemory:1.0.0` (customizável via `MEM_API_IMAGE`).
+
+### Configuração de publicação (mantenedores)
+
+1. No PyPI, crie o projeto `mcpmemory` (ou configure um *Pending Publisher*) em *Publishing → Add a new pending publisher*:
+   - Owner: `Gabrielnasan`
+   - Repository: `MCPMemory`
+   - Workflow: `release.yml`
+   - Environment: `pypi`
+2. No GitHub, garanta que o ambiente `pypi` existe em *Settings → Environments* (opcionalmente com aprovação manual).
+3. Após o merge de `release/v1.0` em `main`, crie e envie a tag:
+   ```bash
+   git tag -a v1.0.0 -m "MCPMemory v1.0.0"
+   git push origin v1.0.0
+   ```
+   O workflow publica automaticamente `wheel`/`sdist` no PyPI, imagem Docker no GHCR e a GitHub Release com `SHA256SUMS.txt`.
+
 ## Encerramento
 
 ```bash

@@ -6,9 +6,16 @@ O formato baseia-se em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-31
+
 ### Adicionado
 
-- **F13 (`feat/hybrid-search`):**
+- **F14 (`release/v1.0`) e automação de distribuição (Parte C):**
+  - Versão promovida para `1.0.0` em `pyproject.toml` e `uv.lock`, com metadados completos para PyPI (`authors`, `keywords`, `classifiers`, `[project.urls]`).
+  - Workflow `.github/workflows/release.yml` acionado por tags `v*.*.*`: valida versão/lint/mypy, gera `sdist`/`wheel` com `SHA256SUMS.txt`, testa instalação standalone do wheel, publica imagem multi-stage em `ghcr.io/gabrielnasan/mcpmemory`, publica no PyPI via *Trusted Publishing* (OIDC) e cria a GitHub Release com notas automáticas e anexos.
+  - `compose.yaml` atualizado com `image: ${MEM_API_IMAGE:-ghcr.io/gabrielnasan/mcpmemory:1.0.0}` em `migrate` e `api`, permitindo `docker compose pull` direto na VPS sem compilar em 1 GB RAM.
+  - Script reproduzível `scripts/benchmark_vps_1vcpu_1gb.py` e relatório real em `docs/testing/vps-1vcpu-1gb-benchmark.md` (`129.47 MiB` agregados / `1024 MiB`, `OOMKilled: false`, `0` erros, `10.55 ops/s` concorrentes via Caddy HTTPS).
+- **F13 (`feat/hybrid-search`, PR #18 / `e243fd8`):**
   - Embeddings locais sob demanda em Python puro (`src/mcpmemory/retrieval/embeddings.py`) com `HashingLocalEmbeddingBackend` (zero dependências extras ou APIs pagas) e `IdleManagedEmbedder` (*thread-safe*, carregamento preguiçoso e liberação automática de recursos após ociosidade).
   - Fusão *Reciprocal Rank Fusion* (`src/mcpmemory/retrieval/hybrid.py`) preservando prioridade exata de IDs/símbolos e fallback textual imediato (**T14**), além de harness de avaliação comparando top-5, MRR, latência, pico de memória e *idle unload* (`src/mcpmemory/retrieval/evaluation.py`, `docs/testing/hybrid-search-eval.md`).
   - SQLite local `v5 → v6` (`memory_embeddings` separando `shared` e `private`, com invalidação automática em edição/remoção/revogação/snapshot) e migração PostgreSQL `0008_optional_embeddings` (`DOUBLE PRECISION[]` com RLS e invalidação em `operations`, `lifecycle`, `backup_restore` e `verify_purged_derivatives`).
